@@ -1,0 +1,228 @@
+import { createServer } from 'node:http';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { HttpError, externalId, matches, readBody, readJson } from './http.mjs';
+import { createCodexDrafter } from './codex.mjs';
+import { collectionSettings, createCollection } from './collection.mjs';
+import { instagram, xPlatform } from './platforms.mjs';
+import { exampleReply, generateReply } from './replies.mjs';
+import { openStore } from './store.mjs';
+
+export function buildApp(env = process.env, fetcher = fetch, { draftWithCodex = createCodexDrafter(env) } = {}) {
+  const host = env.HOST || '127.0.0.1';
+  const port = Number(env.PORT || 8788);
+  const base = new URL(env.PUBLIC_ORIGIN || `http://localhost:${port}`);
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(base.hostname);
+  const password = env.OPERATOR_PASSWORD;
+  if (base.href !== `${base.origin}/` || !['https:', 'http:'].includes(base.protocol)) {
+    throw new Error('PUBLIC_ORIGIN에는 서비스의 도메인과 포트만 입력해 주세요.');
+  }
+  if (local && !['127.0.0.1', '::1', 'localhost'].includes(host)) throw new Error('로컬 시연은 루프백 주소에만 바인딩할 수 있습니다.');
+  if (!local && (base.protocol !== 'https:' || !password || password.length < 16 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(env.CONTACT_EMAIL ?? ''))) {
+    throw new Error('외부 서비스 주소에는 HTTPS, 연락 이메일, 16자 이상의 운영자 암호가 필요합니다.');
+  }
+  const graphVersion = env.IG_GRAPH_VERSION || 'v26.0';
+  if (!/^v\d+\.\d+$/.test(graphVersion)) throw new Error('IG_GRAPH_VERSION 형식을 확인해 주세요.');
+  const schedule = collectionSettings(env);
+  const store = openStore(env.DB_PATH || './data/app.sqlite', env.TOKEN_ENCRYPTION_KEY);
+  const ig = instagram({ version: graphVersion, accountId: env.IG_ACCOUNT_ID, handle: env.IG_HANDLE,
+    token: env.IG_ACCESS_TOKEN, secret: env.META_APP_SECRET, verifyToken: env.META_VERIFY_TOKEN }, fetcher);
+  const x = xPlatform({ clientId: env.X_CLIENT_ID, clientSecret: env.X_CLIENT_SECRET,
+    userId: env.X_BOT_USER_ID, origin: base.origin }, store, fetcher);
+  const publish = { instagram: env.IG_ALLOW_PUBLISH === 'true', x: env.X_ALLOW_PUBLISH === 'true' };
+  const model = { key: env.OPENAI_API_KEY, model: env.OPENAI_MODEL, fetcher };
+  const modelReady = Boolean(model.key && model.model);
+  const expectedAuth = password ? `Basic ${Buffer.from(`operator:${password}`).toString('base64')}` : null;
+  const busyItems = new Set();
+  let polling = false;
+  let nextCleanup = 0;
+  const collection = createCollection({ ...schedule, store, busyItems, preparePrompt, draftWithCodex,
+    pollX: () => x.status() ? pollX() : null,
+  });
+
+  const files = new Map([
+    ['/', ['index.html', 'text/html; charset=utf-8']],
+    ['/privacy', ['privacy.html', 'text/html; charset=utf-8']],
+    ['/data-deletion', ['data-deletion.html', 'text/html; charset=utf-8']],
+    ['/operator', ['operator.html', 'text/html; charset=utf-8']],
+    ['/style.css', ['style.css', 'text/css; charset=utf-8']],
+    ['/demo.js', ['demo.js', 'text/javascript; charset=utf-8']],
+    ['/operator.js', ['operator.js', 'text/javascript; charset=utf-8']],
+  ].map(([route, [file, mime]]) => [route, { mime, content: readFileSync(new URL(`../public/${file}`, import.meta.url), 'utf8') }]));
+
+  async function pollX() {
+    if (polling) throw new HttpError(409, '이미 X 멘션을 조회하고 있습니다.');
+    polling = true;
+    try {
+      const cursor = store.readCursor(env.X_BOT_USER_ID ?? '') ?? {};
+      const page = await x.page(cursor);
+      const newest = cursor.newest ?? (externalId(page.newest) ? page.newest : cursor.since);
+      if (!cursor.initialized) {
+        store.saveCursor(env.X_BOT_USER_ID, { initialized: true, since: newest, sinceTime: new Date().toISOString().replace(/\.\d+Z$/, 'Z') });
+        return { count: 0, baseline: true, more: false };
+      }
+      const count = store.ingest(page.items);
+      const more = typeof page.next === 'string' && page.next.length > 0;
+      if (more) store.saveCursor(env.X_BOT_USER_ID, { ...cursor, next: page.next, newest });
+      else store.saveCursor(env.X_BOT_USER_ID, { initialized: true, since: newest, sinceTime: cursor.sinceTime });
+      return { count, baseline: false, more };
+    } finally {
+      polling = false;
+    }
+  }
+
+  function inputText(value, limit = 800) {
+    if (typeof value !== 'string' || !value.trim() || [...value].length > limit) {
+      throw new HttpError(400, `텍스트는 1~${limit}자로 입력해 주세요.`);
+    }
+    return value.normalize('NFC').trim();
+  }
+
+  async function preparePrompt(item) {
+    const prompt = item.prompt ?? (item.platform === 'instagram' ? await ig.read(item) : '');
+    if (!prompt) store.ignore(item.id);
+    else if (item.prompt == null) store.rememberPrompt(item.id, prompt);
+    return prompt;
+  }
+
+  async function draftForOperator(prompt, search) {
+    if (schedule.minutes) return (await draftWithCodex([prompt]))[0];
+    return generateReply(prompt, { ...model, search });
+  }
+
+  async function manageItem(id, action, body) {
+    const item = store.get(id);
+    if (!item) throw new HttpError(404, '멘션을 찾을 수 없습니다.');
+    if (busyItems.has(id) || item.status === 'sending') throw new HttpError(409, '이 멘션의 다른 요청을 처리하고 있습니다.');
+    if (action === 'delete') return { deleted: Boolean(store.forget(id)) };
+    if (!['new', 'ready'].includes(item.status)) throw new HttpError(409, '이미 처리된 멘션입니다.');
+    busyItems.add(id);
+    try {
+      if (action === 'draft') {
+        const prompt = await preparePrompt(item);
+        if (!prompt) return { ignored: true };
+        const draft = await draftForOperator(prompt, body.search === true);
+        if (draft) store.saveDraft(id, prompt, draft);
+        else store.savePrompt(id, prompt);
+        return { draft, prompt };
+      }
+      if (item.status !== 'ready') throw new HttpError(409, '먼저 원문을 불러와 답글을 검토해 주세요.');
+      if (!publish[item.platform]) throw new HttpError(409, '이 플랫폼의 실제 게시가 꺼져 있습니다.');
+      const text = inputText(body.text, item.platform === 'x' ? 135 : 400);
+      if (/[@＠]|https?:|www\.|[a-z0-9-]+\.[a-z]{2,}\b/i.test(text)) {
+        throw new HttpError(400, '연결 시험의 답글은 링크나 추가 계정 멘션 없이 게시합니다.');
+      }
+      let send;
+      if (item.platform === 'x') send = await x.preparePublisher(item);
+      else {
+        if (!ig.ready || item.account !== env.IG_ACCOUNT_ID) throw new HttpError(409, 'Instagram 수신 계정과 게시 계정을 확인해 주세요.');
+        send = (value) => ig.publish(item, value);
+      }
+      if (!store.claim(id, text)) throw new HttpError(409, '이미 처리된 멘션입니다.');
+      try {
+        const posted = await send(text);
+        store.complete(id, posted);
+        return { posted };
+      } catch {
+        store.complete(id, null);
+        throw new HttpError(502, '게시 성공을 확인하지 못했습니다. 중복을 피하기 위해 원글에서 결과를 확인해 주세요.');
+      }
+    } finally {
+      busyItems.delete(id);
+    }
+  }
+
+  const server = createServer(async (req, res) => {
+    const send = (status, value, mime = 'application/json; charset=utf-8') => {
+      res.writeHead(status, { 'Content-Type': mime });
+      res.end(typeof value === 'string' ? value : JSON.stringify(value));
+    };
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Content-Security-Policy', "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; object-src 'none'");
+    try {
+      if (local && req.headers.host !== base.host) throw new HttpError(421, `이 앱은 ${base.origin}에서 열어 주세요.`);
+      const url = new URL(req.url, base.origin);
+      const { pathname } = url;
+      const privateRoute = pathname === '/operator' || pathname.startsWith('/ops/') || pathname.startsWith('/auth/');
+      if (privateRoute && expectedAuth && !matches(req.headers.authorization ?? '', expectedAuth)) {
+        res.setHeader('WWW-Authenticate', 'Basic realm="You know what?", charset="UTF-8"');
+        return send(401, { error: '운영자 로그인이 필요합니다.' });
+      }
+      if (privateRoute && req.method === 'POST' && req.headers.origin && req.headers.origin !== base.origin) {
+        throw new HttpError(403, '서비스 주소에서 운영 요청을 보내 주세요.');
+      }
+      if (Date.now() >= nextCleanup) {
+        store.cleanup();
+        nextCleanup = Date.now() + 3600000;
+      }
+
+      const asset = files.get(pathname);
+      if (req.method === 'GET' && asset) return send(200, asset.content, asset.mime);
+      if (req.method === 'GET' && pathname === '/api/info') return send(200, { contact: env.CONTACT_EMAIL || null });
+      if (req.method === 'GET' && pathname === '/healthz') return send(200, { status: 'ok' });
+      if (req.method === 'POST' && pathname === '/api/demo') {
+        const body = await readJson(req);
+        return send(200, { draft: exampleReply(inputText(body.text)) });
+      }
+      if (pathname === '/webhooks/instagram') {
+        if (req.method === 'GET') return send(200, ig.verify(url.searchParams), 'text/plain; charset=utf-8');
+        if (req.method === 'POST') {
+          store.ingest(ig.events(await readBody(req), req.headers['x-hub-signature-256']));
+          return send(200, { received: true });
+        }
+      }
+      if (pathname === '/auth/x/callback' && req.method === 'GET') {
+        const cookie = req.headers.cookie?.split(';').map((part) => part.trim()).find((part) => part.startsWith('ykw_x_state='))?.slice(12);
+        await x.finish(url.searchParams, cookie);
+        res.setHeader('Set-Cookie', `ykw_x_state=; Path=/auth/x/callback; Max-Age=0; HttpOnly; SameSite=Lax${base.protocol === 'https:' ? '; Secure' : ''}`);
+        res.writeHead(303, { Location: '/operator' });
+        return res.end();
+      }
+      if (pathname === '/ops/status' && req.method === 'GET') {
+        return send(200, { x: { configured: x.configured, account: x.status() }, instagram: ig.ready, publish,
+          model: schedule.minutes ? 'codex' : modelReady ? 'api' : null, collection: collection.status(),
+        });
+      }
+      if (pathname === '/ops/inbox' && req.method === 'GET') return send(200, { items: store.all() });
+      if (req.method === 'POST' && pathname.startsWith('/ops/')) {
+        const body = await readJson(req);
+        if (pathname === '/ops/x/connect') {
+          const { url: authorizationUrl, state } = x.begin();
+          res.setHeader('Set-Cookie', `ykw_x_state=${state}; Path=/auth/x/callback; Max-Age=600; HttpOnly; SameSite=Lax${base.protocol === 'https:' ? '; Secure' : ''}`);
+          return send(200, { url: authorizationUrl });
+        }
+        if (pathname === '/ops/x/poll') return send(200, await pollX());
+        if (pathname === '/ops/collection/run') return send(200, await collection.collect());
+        if (pathname === '/ops/preview') {
+          return send(200, { draft: await draftForOperator(inputText(body.text), body.search === true) });
+        }
+        const match = pathname.match(/^\/ops\/inbox\/([a-z0-9:]+)\/(draft|publish|delete)$/);
+        if (match) return send(200, await manageItem(match[1], match[2], body));
+      }
+      return send(404, { error: '요청한 페이지를 찾지 못했습니다.' });
+    } catch (error) {
+      if (!(error instanceof HttpError)) console.error('Request failed', error.name);
+      if (res.headersSent) return res.end();
+      return send(error instanceof HttpError ? error.status : 500, {
+        error: error instanceof HttpError ? error.message : '요청을 처리하지 못했습니다.',
+      });
+    }
+  });
+  if (schedule.minutes) {
+    let timer;
+    server.on('listening', () => {
+      timer = setInterval(() => {
+        if (!collection.status().running) void collection.collect().catch(() => console.error('Scheduled collection failed'));
+      }, schedule.minutes * 60000);
+    });
+    server.on('close', () => clearInterval(timer));
+  }
+  return { server, host, port, origin: base.origin };
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const { server, host, port, origin } = buildApp();
+  server.listen(port, host, () => console.log(`You know what? ${origin}`));
+}

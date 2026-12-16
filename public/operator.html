@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>운영자 · You know what?</title>
+  <link rel="stylesheet" href="/style.css"><script type="module" src="/operator.js"></script>
+</head>
+<body>
+  <header class="site-header"><a class="brand" href="/">You know what<span>?</span></a><nav><a href="/">공개 페이지</a></nav></header>
+  <main class="inner">
+    <h1>답글 검토</h1>
+    <p class="status" id="message" role="status"></p>
+    <section class="panel">
+      <h2>계정 연결</h2>
+      <p id="connections">설정을 확인하는 중…</p>
+      <div class="controls">
+        <button id="connect-x" type="button" disabled>X 연결</button>
+        <button id="poll-x" type="button" disabled>X 멘션 가져오기</button>
+        <button id="run-collection" type="button" disabled>지금 수집하고 초안 만들기</button>
+        <button id="reload" type="button">새로고침</button>
+      </div>
+      <p class="note" id="collection-status"></p>
+    </section>
+    <section class="panel">
+      <h2>답글 미리보기</h2>
+      <form id="preview">
+        <label for="prompt">질문 또는 주장</label>
+        <textarea id="prompt" maxlength="800" required>코알라가 왜 술을 잘 마실까?</textarea>
+        <div class="controls">
+          <button class="primary" type="submit">답글 만들기</button>
+          <label><input type="checkbox" id="search" disabled> 웹 검색 사용</label>
+        </div>
+      </form>
+      <output id="preview-reply" aria-live="polite"></output>
+      <ul class="sources" id="preview-sources"></ul>
+    </section>
+    <section class="panel">
+      <h2>받은 멘션</h2>
+      <div class="controls" id="batch-controls" hidden>
+        <button id="publish-selected" class="primary" type="button" disabled>선택한 답글 게시</button>
+        <span class="status" id="selected-count" aria-live="polite"></span>
+      </div>
+      <fieldset class="inbox-items" aria-label="멘션별 답글 검토"><div id="inbox"><p>목록을 불러오는 중…</p></div></fieldset>
+    </section>
+  </main>
+</body>
+</html>
