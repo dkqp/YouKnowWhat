@@ -1,34 +1,60 @@
 # You know what?
 
-인스타그램과 X에서 봇을 직접 멘션해 던진 엉뚱한 질문과 주장에 답하는 코미디 앱이다. 맥에서 주기적으로 멘션을 확인하고 ChatGPT로 로그인한 로컬 Codex가 초안을 작성한다. 운영 화면에서 초안을 편집하고 개별 또는 선택한 답글을 게시할 수 있다.
+You know what? is a personal comedy bot for X and Instagram. Give it a peculiar question or a ridiculous claim in a mention, and it drafts a playful reply. The operator can edit drafts and publish them one at a time or select several to publish together.
 
-Node.js 24 이상에서 의존성 설치 없이 실행한다.
+The app runs as a single Node.js process with SQLite. It periodically polls X for mentions and processes Instagram notifications received through a webhook. A local Codex CLI signed in with ChatGPT can draft replies for both platforms.
+
+## Run locally
+
+Use Node.js 24 or later. The app has no npm dependencies.
 
 ```sh
 npm start
 ```
 
-브라우저에서 `http://localhost:8788`을 열면 네 가지 준비된 답변을 볼 수 있다. `/operator`에서는 코알라·문어 질문, 고양이 주장, 상식 문장을 시험할 수 있다. 계정 연결 없이도 공개 페이지, 개인정보 처리방침, 데이터 삭제 안내를 확인할 수 있다.
+With the default settings, open `http://localhost:8788` to try four sample replies. Open `/operator` to preview answers about a koala's drinking habits, an octopus quitting its job, cats being landlords, and a simple statement. The home page, privacy policy, and data deletion instructions are available without connecting any accounts.
 
-| 주소 | 용도 |
-|---|---|
-| `/` | 서비스 소개와 예시 |
-| `/privacy` | 개인정보 처리방침 |
-| `/data-deletion` | 삭제 요청 방법 |
-| `/operator` | 계정 연결, 예약 수집 결과, 초안 검토와 게시 |
-| `/webhooks/instagram` | Meta 웹훅 확인 및 멘션 수신 |
-| `/auth/x/callback` | X OAuth 2.0 PKCE 콜백 |
-| `/healthz` | 서비스 응답 확인 |
+| Path | Purpose |
+| --- | --- |
+| `/` | App description and examples |
+| `/privacy` | Privacy policy |
+| `/data-deletion` | Data deletion instructions |
+| `/operator` | Account setup, collection status, draft review, and publishing |
+| `/webhooks/instagram` | Meta webhook verification and Instagram mention notifications |
+| `/auth/x/callback` | X OAuth 2.0 PKCE callback |
+| `/healthz` | Health check |
 
-`.env.example`을 토대로 `.env`를 설정한다. 시제품은 단일 Node 프로세스와 SQLite를 쓴다. 기본 서버는 루프백에 바인딩한다. 외부 시험에는 실제 HTTPS 주소, 운영자 이메일, 운영 화면 암호, 지속 저장 경로를 사용한다. HTTPS 리버스 프록시는 `PUBLIC_ORIGIN`과 같은 주소로 공개한다. 운영 화면은 사용자 이름 `operator`와 `OPERATOR_PASSWORD`로 접속한다. X 연결 토큰은 SQLite에 암호화해 저장하며 토큰 키를 바꾸면 다시 연결할 수 있게 DB의 기존 연결 기록을 정리해야 한다.
+## Test X on a Mac
 
-### 맥에서 예약 수집과 Codex 초안 쓰기
+In the X Developer Console, open **User authentication settings** for the app and use these values for a test on the same Mac as your browser.
 
-1. 현재 맥 사용자로 Codex CLI에 ChatGPT 로그인을 한다. `codex login status`에서 `Logged in using ChatGPT`를 확인한다. 실행 경로에 Codex가 없으면 `.env`의 `CODEX_BIN`에 실행 파일의 절대 경로를 넣는다. [Codex 인증 안내](https://learn.chatgpt.com/docs/auth)
-2. `.env`에서 `MENTION_INTERVAL_MINUTES=15`처럼 원하는 간격을 지정하고 앱을 실행한다. 설정 예시의 기본값 `0`은 예약 수집 꺼짐이다. `CODEX_DRAFTS_PER_RUN`은 한 번에 생성할 초안 수이며 기본값은 5건이다. 예약 작업은 앱 프로세스가 실행 중인 동안 동작한다. `/operator`의 **지금 수집하고 초안 만들기**로 한 번 실행할 수도 있다.
-3. Instagram은 공개 HTTPS 웹훅으로 받은 알림을 보관하고, 예약 실행 때 해당 원문을 읽는다. X는 예약 실행마다 직접 멘션을 조회한다. X의 첫 조회는 이후에 들어올 멘션을 구분할 기준을 잡는다. 초안 생성 실패 건은 30분 뒤부터 다음 예약 실행의 대상이 되며 운영 화면에서 바로 다시 요청할 수도 있다. [Instagram 멘션](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-facebook-login/mentions) · [X 멘션 조회](https://docs.x.com/x-api/users/get-mentions)
-4. `/operator`에서 최신 상태를 새로고침하고 **검토 가능** 초안의 문구를 읽고 편집한다. **답글 게시**로 한 건을 보내거나, 확인한 답글을 하나씩 선택한 뒤 **선택한 답글 게시**로 모아서 보낸다. 게시 버튼은 해당 플랫폼의 `IG_ALLOW_PUBLISH` 또는 `X_ALLOW_PUBLISH`가 `true`일 때만 열리며, 결과가 불명확한 건은 원글 확인이 필요하다.
+| Console field | Value |
+| --- | --- |
+| App permissions | `Read and write` |
+| Type of App | `Web App, Automated App or Bot` |
+| Callback URI / Redirect URL | `http://127.0.0.1:8788/auth/x/callback` |
+| Website URL | `https://github.com/dkqp/YouKnowWhat` |
 
-예약 실행은 `codex exec`를 통해 로컬 ChatGPT 인증을 사용해 초안까지만 저장하며, SNS 자격증명은 Codex에 전달하지 않는다. 예약 모드의 운영자 미리보기와 재생성도 같은 Codex를 사용한다. Codex 초안 모드의 웹 검색은 꺼져 있다. 예약 간격이 `0`이면 기존처럼 키 없이 예시를 시연하거나, `OPENAI_API_KEY`와 `OPENAI_MODEL`을 설정해 운영자가 요청한 초안에서 OpenAI API와 선택적 웹 검색을 사용할 수 있다. [Codex 비대화형 실행](https://learn.chatgpt.com/docs/non-interactive-mode) · [OpenAI API 웹 검색](https://developers.openai.com/api/docs/guides/tools-web-search)
+Copy `.env.example` to `.env` if you do not already have one. Set `PUBLIC_ORIGIN=http://127.0.0.1:8788` so the generated callback matches the console entry. In the app's **Keys and Tokens** section, find the **OAuth 2.0 Client ID** and **Client Secret**. Paste them into `X_CLIENT_ID` and `X_CLIENT_SECRET` in your local `.env`. Set `X_BOT_USER_ID` to the bot account's numeric user ID and generate `TOKEN_ENCRYPTION_KEY` using the command in `.env.example`. Check the API credit balance in the console. Scheduled reads can consume credits even with publishing disabled. [X app settings](https://docs.x.com/fundamentals/developer-apps) · [User ID lookup](https://docs.x.com/x-api/users/get-user-by-username) · [X API pricing](https://docs.x.com/x-api/getting-started/pricing)
 
-실계정 연결과 제출에 필요한 입력값은 [인스타그램·X 등록 안내](registration.md)에 있다. `npm test`는 가짜 Codex 실행 파일과 모의 SNS 응답으로 수집·검토 흐름을 시험한다.
+1. Confirm `codex login status` reports a ChatGPT sign-in. Set `CODEX_BIN` to the absolute executable path if Codex is unavailable on the app's `PATH`. Keep `X_ALLOW_PUBLISH=false` and `IG_ALLOW_PUBLISH=false` for a draft-only test. Set `MENTION_INTERVAL_MINUTES=15` to enable Codex drafting and periodic collection. [Codex authentication](https://learn.chatgpt.com/docs/auth)
+2. Run `npm start`, then open `http://127.0.0.1:8788/operator`. Select **X 연결** (Connect X) and authorize the bot account. Select **X 멘션 가져오기** (Fetch X mentions) once to establish the starting point for new mentions.
+3. From a different public test account, create a new post that starts with the bot's `@handle`. Select **지금 수집하고 초안 만들기** (Collect and draft now) in the operator screen. The draft is ready to review when it shows **검토 가능** (Ready for review).
+
+For X, the app calls `GET /2/users/{id}/mentions` at each scheduled interval. X event subscriptions, webhooks, and streaming rules can stay empty. [X Mentions API](https://docs.x.com/x-api/users/get-mentions)
+
+## Collect, review, and publish
+
+The scheduler runs while the app process is active. Set `MENTION_INTERVAL_MINUTES=0` to disable it. `CODEX_DRAFTS_PER_RUN` caps the number of drafts per run and defaults to five. Failed drafts become eligible for retry after 30 minutes. An operator can retry sooner from `/operator`.
+
+Instagram notifications are queued through the public HTTPS webhook. On its next run, the app fetches the original caption or comment and drafts a reply. The [registration guide in Korean](registration.md) includes Instagram's Facebook Login and webhook setup.
+
+Scheduled drafts use `codex exec` and the local ChatGPT sign-in. The same mode powers operator previews and regeneration. The Codex subprocess receives the text to draft from. It has web search disabled and does not inherit social account credentials. With the schedule disabled, the operator can use built-in examples or configure `OPENAI_API_KEY` and `OPENAI_MODEL` for on-demand Responses API drafts with optional web search. [Codex non-interactive mode](https://learn.chatgpt.com/docs/non-interactive-mode) · [Responses API web search](https://developers.openai.com/api/docs/guides/tools-web-search)
+
+To publish later, use the operator screen to review and edit each draft. Use the individual publish button or select reviewed drafts and send them together. The buttons require `IG_ALLOW_PUBLISH=true` or `X_ALLOW_PUBLISH=true` for the respective platform. If a publish attempt leaves the result uncertain, check the original post before taking further action.
+
+## Hosting and tests
+
+The HTTP server binds to loopback by default. For an external environment, set `PUBLIC_ORIGIN` to the public HTTPS origin, configure the reverse proxy, and set a contact email and operator password. The operator username is `operator`. Keep `.env` and the SQLite data directory off source control. X connection tokens are encrypted with `TOKEN_ENCRYPTION_KEY`. If you move the existing database to another host, keep its matching key or reconnect X on the new host.
+
+Run `npm test` to check the collection and review flow with a fake Codex executable and mocked platform responses.
