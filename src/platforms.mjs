@@ -144,8 +144,11 @@ export function xPlatform(config, store, fetcher) {
       if (!code) throw new HttpError(400, 'X 연결에 동의하지 않았습니다.');
       const credentials = await exchange({ grant_type: 'authorization_code', code, redirect_uri: callback, code_verifier: attempt.verifier });
       const { data } = await request('/2/users/me', credentials.access);
-      if (data?.id !== config.userId || typeof data.username !== 'string') {
-        throw new HttpError(403, '설정한 X 봇 계정으로 로그인해 주세요.');
+      if (!externalId(data?.id) || typeof data.username !== 'string' || !data.username) {
+        throw new HttpError(502, 'X가 승인한 계정의 사용자 ID와 핸들을 반환하지 않았습니다.');
+      }
+      if (data.id !== config.userId) {
+        throw new HttpError(403, `승인한 X 계정은 @${data.username} (사용자 ID ${data.id})입니다. 설정된 봇 사용자 ID ${config.userId}의 계정으로 다시 승인해 주세요.`);
       }
       store.saveToken({ ...credentials, userId: data.id, handle: data.username });
     },

@@ -6,8 +6,31 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createAgentDrafter } from '../src/agent.mjs';
+import { xPlatform } from '../src/platforms.mjs';
 import { buildApp } from '../src/server.mjs';
 import { openStore } from '../src/store.mjs';
+
+test('X connection identifies a mismatched account without storing its credentials', async () => {
+  const store = openStore(':memory:', randomBytes(32).toString('base64url'));
+  const config = { origin: 'https://bot.example.test', clientId: 'client', clientSecret: 'secret', userId: '600' };
+  let accountId = '800';
+  const x = xPlatform(config, store, async (address) => {
+    if (address === 'https://api.x.com/2/oauth2/token') {
+      return Response.json({ access_token: 'fixture-token', expires_in: 7200 });
+    }
+    assert.equal(address, 'https://api.x.com/2/users/me');
+    return Response.json({ data: { id: accountId, username: accountId === '600' ? 'fixture_bot' : 'other_account' } });
+  });
+  const authorize = () => {
+    const { state } = x.begin();
+    return x.finish(new URLSearchParams({ state, code: 'fixture-code' }), state);
+  };
+  await assert.rejects(authorize(), { status: 403, message: /@other_account.*800.*600/ });
+  assert.equal(store.getToken(), null);
+  accountId = '600';
+  await authorize();
+  assert.equal(x.status(), 'fixture_bot');
+});
 
 test('Agent SDK receives isolated credentials and verifies reply numbers', async () => {
   let closed = 0;
