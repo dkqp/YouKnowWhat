@@ -56,7 +56,9 @@ async function loadInbox() {
   if (items.length === 0) inbox.append(textNode('p', '아직 받은 멘션이나 테스트 DM이 없습니다.'));
   for (const item of items) {
     const article = document.createElement('article');
-    const state = { new: '수신', ready: '검토 가능', ignored: '호출 문구 없음', sent: '게시됨', review: '게시 결과 확인 필요', sending: '처리 중' };
+    const chatTest = item.platform === 'xchat';
+    const state = { new: '수신', ready: '검토 가능', ignored: '호출 문구 없음', sent: chatTest ? 'DM 보냄' : '게시됨',
+      review: chatTest ? '발송 결과 확인 필요' : '게시 결과 확인 필요', sending: '처리 중' };
     const platform = { x: 'X', xchat: 'X 테스트 DM', instagram: 'Instagram' }[item.platform];
     article.append(textNode('h3', `${platform} · ${state[item.status]}`));
     const context = item.prompt || (item.platform === 'instagram' ? `멘션 ID ${item.comment || item.target}` : '');
@@ -70,8 +72,10 @@ async function loadInbox() {
       paragraph.append(source);
       article.append(paragraph);
     }
-    if (item.posted) article.append(textNode('p', `게시 ID ${item.posted}`));
-    if (item.status === 'review') article.append(textNode('p', '원글에서 게시 결과를 확인해 주세요. 이 앱은 같은 멘션에 다시 게시하지 않습니다.'));
+    if (item.posted) article.append(textNode('p', `${chatTest ? 'DM' : '게시'} ID ${item.posted}`));
+    if (item.status === 'review') article.append(textNode('p', chatTest
+      ? 'X Chat의 테스트 대화에서 답장 도착 여부를 확인해 주세요.'
+      : '원글에서 게시 결과를 확인해 주세요. 이 앱은 같은 멘션에 다시 게시하지 않습니다.'));
     const endpoint = `/ops/inbox/${item.id}`;
     const actions = document.createElement('div');
     actions.className = 'controls';
@@ -94,16 +98,16 @@ async function loadInbox() {
       });
     }
     if (item.status === 'ready') {
-      const chatTest = item.platform === 'xchat';
+      const canSend = chatTest ? settings.xChat.sendEnabled : settings.publish[item.platform];
       const editor = document.createElement('textarea');
       editor.setAttribute('aria-label', `${platform} 답글 초안`);
       editor.maxLength = item.platform === 'x' ? 135 : 400;
       editor.value = edits.get(item.id) ?? item.draft ?? '';
-      editor.placeholder = chatTest ? '생성된 DM 초안이 여기에 표시됩니다.' : '게시할 답글을 입력해 주세요.';
-      editor.readOnly = chatTest;
+      editor.placeholder = chatTest ? '테스트 대화에 보낼 답장을 입력해 주세요.' : '게시할 답글을 입력해 주세요.';
+      editor.readOnly = chatTest && !canSend;
       editor.addEventListener('input', () => edits.set(item.id, editor.value));
       article.append(editor);
-      if (settings.publish[item.platform]) {
+      if (!chatTest && canSend) {
         editors.set(item.id, editor);
         const label = document.createElement('label');
         const checkbox = document.createElement('input');
@@ -117,18 +121,18 @@ async function loadInbox() {
         label.append(checkbox, ' 모아서 게시할 답글에 포함');
         actions.append(label);
       }
-      if (chatTest) {
+      if (chatTest && !canSend) {
         article.append(textNode('p', '이 DM 테스트의 범위는 초안 검토까지입니다.'));
       } else {
-        addButton('답글 게시', async () => {
+        addButton(chatTest ? 'DM 답장 보내기' : '답글 게시', async () => {
           let error;
           try { await api(`${endpoint}/publish`, { text: editor.value }); }
           catch (result) { error = result; }
           if (!error) edits.delete(item.id);
           await loadInbox();
           if (error) throw error;
-          return '답글이 게시됐습니다.';
-        }, settings.publish[item.platform]);
+          return chatTest ? '테스트 대화에 DM 답장을 보냈습니다.' : '답글이 게시됐습니다.';
+        }, canSend);
       }
     } else if (item.draft) {
       article.append(textNode('p', item.draft));

@@ -45,7 +45,7 @@
 
 `.env`에 앱에서 발급한 `X_CHAT_BOT_TOKEN`, 해당 봇의 기존 암호화 백업용 `X_CHAT_BOT_PIN`, 참여자 한 명의 숫자 ID `X_CHAT_TEST_USER_ID`를 설정한다. 봇 ID는 `X_BOT_USER_ID`를 사용한다. PIN과 토큰은 로컬 설정에 보관한다. 이미 등록된 봇 키는 Chat XDK의 기존 키 복구 기능으로 연다. [X Chat 봇](https://docs.x.com/xchat/bots) · [Chat XDK](https://docs.x.com/xchat/chat-xdk/overview)
 
-지정한 참여자가 봇에게 1:1 DM으로 `YouKnowWhat 테스트: 코알라가 왜 술을 잘 마실까?`를 보낸다. `/operator`에서 **X 테스트 DM 가져오기**를 누르면 해당 참여자가 보낸 테스트 문구만 검토함에 들어온다. `OPENAI_API_KEY`가 설정된 경우 한 건의 초안도 만든다. DM 답장은 검토함에서 확인하며 발송 경로는 사용하지 않는다.
+지정한 참여자가 봇에게 1:1 DM으로 `YouKnowWhat 테스트: 코알라가 왜 술을 잘 마실까?`를 보낸다. `/operator`에서 **X 테스트 DM 가져오기**를 누르면 해당 참여자가 보낸 테스트 문구만 검토함에 들어온다. `OPENAI_API_KEY`가 설정된 경우 한 건의 초안도 만든다. 발송까지 시험하려면 `X_CHAT_ALLOW_SEND=true`로 실행한다. 운영 화면의 **DM 답장 보내기**를 누르면 봇이 원본 메시지에 암호화된 답장을 보낸다. 이 설정은 X 공개 답글 및 Instagram 게시 설정과 별개다. [X Chat 메시지 발송](https://docs.x.com/x-api/chat/send-chat-message)
 
 검증 순서는 `멘션 → 앱의 수신 목록 → 원문과 초안 → 운영자 승인 → SNS의 실제 답글 ID 확인`이다. X는 최초 조회 이후 새 멘션을 사용한다. Instagram에서 콘솔의 샘플 알림은 웹훅 연결 확인에 쓰고, 원문 읽기와 답글은 실제 공개 테스트 글로 확인한다.
 

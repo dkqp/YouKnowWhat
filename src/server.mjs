@@ -33,6 +33,7 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
   const xChat = xChatTest({ token: env.X_CHAT_BOT_TOKEN?.trim(), pin: env.X_CHAT_BOT_PIN?.trim(),
     botId: env.X_BOT_USER_ID, testerId: env.X_CHAT_TEST_USER_ID }, fetcher, options.connectChat);
   const publish = { instagram: env.IG_ALLOW_PUBLISH === 'true', x: env.X_ALLOW_PUBLISH === 'true' };
+  const sendChat = env.X_CHAT_ALLOW_SEND === 'true' && xChat.configured && xChat.pinConfigured;
   const model = { key: env.OPENAI_API_KEY?.trim(), model: env.OPENAI_MODEL?.trim() || 'gpt-6-luna' };
   if (!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(model.model)) throw new Error('OPENAI_MODEL 형식을 확인해 주세요.');
   const draftBatch = options.draftBatch ?? (model.key ? createAgentDrafter({ ...model, python: env.LITELLM_PYTHON || undefined }) : null);
@@ -129,13 +130,17 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
         return { draft, prompt };
       }
       if (item.status !== 'ready') throw new HttpError(409, '먼저 원문을 불러와 답글을 검토해 주세요.');
-      if (!publish[item.platform]) throw new HttpError(409, '이 플랫폼의 실제 게시가 꺼져 있습니다.');
+      const chatTest = item.platform === 'xchat';
+      if (chatTest ? !sendChat : !publish[item.platform]) {
+        throw new HttpError(409, chatTest ? '테스트 DM 발송이 꺼져 있습니다.' : '이 플랫폼의 실제 게시가 꺼져 있습니다.');
+      }
       const text = inputText(body.text, item.platform === 'x' ? 135 : 400);
-      if (/[@＠]|https?:|www\.|[a-z0-9-]+\.[a-z]{2,}\b/i.test(text)) {
+      if (!chatTest && /[@＠]|https?:|www\.|[a-z0-9-]+\.[a-z]{2,}\b/i.test(text)) {
         throw new HttpError(400, '연결 시험의 답글은 링크나 추가 계정 멘션 없이 게시합니다.');
       }
       let send;
-      if (item.platform === 'x') send = await x.preparePublisher(item);
+      if (chatTest) send = await xChat.prepareReply(item, text);
+      else if (item.platform === 'x') send = await x.preparePublisher(item);
       else {
         if (!ig.ready || item.account !== env.IG_ACCOUNT_ID) throw new HttpError(409, 'Instagram 수신 계정과 게시 계정을 확인해 주세요.');
         send = (value) => ig.publish(item, value);
@@ -147,7 +152,9 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
         return { posted };
       } catch {
         store.complete(id, null);
-        throw new HttpError(502, '게시 성공을 확인하지 못했습니다. 중복을 피하기 위해 원글에서 결과를 확인해 주세요.');
+        throw new HttpError(502, chatTest
+          ? 'DM 발송 결과를 확인하지 못했습니다. 중복 발송을 피하기 위해 X Chat의 테스트 대화에서 확인해 주세요.'
+          : '게시 성공을 확인하지 못했습니다. 중복을 피하기 위해 원글에서 결과를 확인해 주세요.');
       }
     } finally {
       busyItems.delete(id);
@@ -204,7 +211,7 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
       }
       if (pathname === '/ops/status' && req.method === 'GET') {
         return send(200, { x: { configured: x.configured, account: x.status() }, instagram: ig.ready, publish,
-          xChat: { configured: xChat.configured, pinConfigured: xChat.pinConfigured },
+          xChat: { configured: xChat.configured, pinConfigured: xChat.pinConfigured, sendEnabled: sendChat },
           model: draftBatch ? 'claude-agent-sdk' : null, search: Boolean(model.key), collection: collection.status(),
         });
       }

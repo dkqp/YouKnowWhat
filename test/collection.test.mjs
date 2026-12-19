@@ -32,15 +32,23 @@ test('X connection identifies a mismatched account without storing its credentia
   assert.equal(x.status(), 'fixture_bot');
 });
 
-test('X Chat imports only the designated test DM and keeps it out of publishing', async (t) => {
+for (const allowSend of [false, true]) test(`X Chat keeps the test conversation isolated with DM sending ${allowSend ? 'on' : 'off'}`, async (t) => {
   const env = { DB_PATH: ':memory:', PUBLIC_ORIGIN: 'https://bot.example.test', CONTACT_EMAIL: 'operator@example.test',
-    OPERATOR_PASSWORD: 'mock-password-long', X_ALLOW_PUBLISH: 'true', X_BOT_USER_ID: '600',
+    OPERATOR_PASSWORD: 'mock-password-long', X_ALLOW_PUBLISH: String(!allowSend), X_CHAT_ALLOW_SEND: String(allowSend), X_BOT_USER_ID: '600',
     X_CHAT_BOT_TOKEN: 'xcbot_fixture', X_CHAT_BOT_PIN: 'fixture-pin', X_CHAT_TEST_USER_ID: '700' };
+  const outbound = { message_id: 'reply-uuid', encoded_message_create_event: 'encrypted-reply', encoded_message_event_signature: 'signature' };
+  let sends = 0;
   const fetcher = async (address, options) => {
     const url = new URL(address);
     assert.equal(url.host, 'api.x.com');
     assert.equal(options.headers.Authorization, 'Bearer xcbot_fixture');
-    assert.notEqual(options.method, 'POST');
+    if (options.method === 'POST') {
+      assert.equal(allowSend, true);
+      assert.equal(url.pathname, '/2/chat/conversations/600-700/messages');
+      assert.deepEqual(JSON.parse(options.body), outbound);
+      sends++;
+      return Response.json({ data: { id: '712' } }, { status: 201 });
+    }
     if (url.pathname === '/2/users/me') return Response.json({ data: { id: '600' } });
     if (url.pathname === '/2/users/600/public_keys') {
       return Response.json({ data: [{ public_key_version: '20', juicebox_config: { token_map: [] } }] });
@@ -58,11 +66,19 @@ test('X Chat imports only the designated test DM and keeps it out of publishing'
       unlock: async (pin) => { assert.equal(pin, 'fixture-pin'); unlocks++; },
       setIdentity: ({ userId }) => assert.equal(userId, '600'),
       async decryptEventsAsync({ events }) {
-        assert.deepEqual(events, ['key-event', 'test-message', 'ordinary-message']);
+        assert.ok(events.includes('key-event'));
+        assert.ok(events.includes('test-message'));
+        assert.ok(!events.includes('other-sender'));
         return { errors: {}, events: [
-          { originalB64: 'test-message', event: { type: 'message', id: '118caaae-0208-4dff-9308-42c7efecea70', senderId: '700', content: { text: 'YouKnowWhat 테스트: 코알라?' } } },
-          { originalB64: 'ordinary-message', event: { type: 'message', id: 'e7b14dae-ab24-4df1-b0a1-5ef0c85d2f63', senderId: '700', content: { text: '개인 메시지' } } },
+          { originalB64: 'test-message', event: { type: 'message', id: '118caaae-0208-4dff-9308-42c7efecea70',
+            conversationId: '600:700', senderId: '700', content: { text: 'YouKnowWhat 테스트: 코알라?' } } },
+          ...(events.includes('ordinary-message') ? [{ originalB64: 'ordinary-message', event: { type: 'message',
+            id: 'e7b14dae-ab24-4df1-b0a1-5ef0c85d2f63', senderId: '700', content: { text: '개인 메시지' } } }] : []),
         ] };
+      },
+      encryptReply: (input) => {
+        assert.deepEqual(input, { conversationId: '600:700', replyToEvent: 'test-message', replyToCkces: ['key-event'], text: '검토한 DM 답장' });
+        return { restConversationId: '600-700', requestBody: outbound };
       },
     }),
     draftBatch: async (prompts) => {
@@ -83,8 +99,14 @@ test('X Chat imports only the designated test DM and keeps it out of publishing'
   assert.equal(items.length, 1);
   assert.equal(items[0].id, 'xchat:600:710');
   assert.equal(items[0].status, 'ready');
-  const posted = await fetch(`${base}/ops/inbox/${items[0].id}/publish`, { method: 'POST', headers, body: '{}' });
-  assert.equal(posted.status, 409);
+  assert.equal(sends, 0);
+  const send = () => fetch(`${base}/ops/inbox/${items[0].id}/publish`, { method: 'POST', headers, body: JSON.stringify({ text: '검토한 DM 답장' }) });
+  const responses = await Promise.all([send(), send()]);
+  assert.deepEqual(responses.map(({ status }) => status).sort(), allowSend ? [200, 409] : [409, 409]);
+  assert.equal(sends, allowSend ? 1 : 0);
+  const after = await fetch(`${base}/ops/inbox`, { headers }).then((res) => res.json());
+  assert.equal(after.items[0].status, allowSend ? 'sent' : 'ready');
+  assert.equal(after.items[0].posted, allowSend ? '712' : null);
 });
 
 test('Agent SDK receives isolated credentials and verifies reply numbers', async () => {
