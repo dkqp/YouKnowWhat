@@ -94,11 +94,13 @@ async function loadInbox() {
       });
     }
     if (item.status === 'ready') {
+      const chatTest = item.platform === 'xchat';
       const editor = document.createElement('textarea');
       editor.setAttribute('aria-label', `${platform} 답글 초안`);
       editor.maxLength = item.platform === 'x' ? 135 : 400;
       editor.value = edits.get(item.id) ?? item.draft ?? '';
-      editor.placeholder = '게시할 답글을 입력해 주세요.';
+      editor.placeholder = chatTest ? '생성된 DM 초안이 여기에 표시됩니다.' : '게시할 답글을 입력해 주세요.';
+      editor.readOnly = chatTest;
       editor.addEventListener('input', () => edits.set(item.id, editor.value));
       article.append(editor);
       if (settings.publish[item.platform]) {
@@ -115,15 +117,19 @@ async function loadInbox() {
         label.append(checkbox, ' 모아서 게시할 답글에 포함');
         actions.append(label);
       }
-      addButton('답글 게시', async () => {
-        let error;
-        try { await api(`${endpoint}/publish`, { text: editor.value }); }
-        catch (result) { error = result; }
-        if (!error) edits.delete(item.id);
-        await loadInbox();
-        if (error) throw error;
-        return '답글이 게시됐습니다.';
-      }, settings.publish[item.platform]);
+      if (chatTest) {
+        article.append(textNode('p', '이 DM 테스트의 범위는 초안 검토까지입니다.'));
+      } else {
+        addButton('답글 게시', async () => {
+          let error;
+          try { await api(`${endpoint}/publish`, { text: editor.value }); }
+          catch (result) { error = result; }
+          if (!error) edits.delete(item.id);
+          await loadInbox();
+          if (error) throw error;
+          return '답글이 게시됐습니다.';
+        }, settings.publish[item.platform]);
+      }
     } else if (item.draft) {
       article.append(textNode('p', item.draft));
     }
