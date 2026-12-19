@@ -50,19 +50,21 @@ export function xChatTest({ token, pin, botId, testerId }, fetcher, connect = cr
       const chat = await (session ??= unlock());
       const params = new URLSearchParams({ max_results: '20', 'chat_message_event.fields': 'encoded_event,sender_id,conversation_id,id' });
       const page = await read(`/2/chat/conversations/${testerId}/events?${params}`);
-      const candidates = (page.data ?? []).filter((event) => event.sender_id === testerId && typeof event.encoded_event === 'string');
+      const candidates = (page.data ?? []).filter((event) => event.sender_id === testerId && externalId(event.id) && typeof event.encoded_event === 'string');
       if (!candidates.length) return [];
-      const blobs = new Set(candidates.map(({ encoded_event }) => encoded_event));
-      const result = await chat.decryptEventsAsync({ events: [...(page.meta?.conversation_key_events ?? []), ...blobs] });
-      if (!result.events.some(({ originalB64 }) => blobs.has(originalB64)) && Object.keys(result.errors).length) {
+      // The SDK's signed message ID can be a UUID. Store the matching REST event ID.
+      const eventIds = new Map(candidates.map(({ encoded_event, id }) => [encoded_event, id]));
+      const result = await chat.decryptEventsAsync({ events: [...(page.meta?.conversation_key_events ?? []), ...eventIds.keys()] });
+      if (!result.events.some(({ originalB64 }) => eventIds.has(originalB64)) && Object.keys(result.errors).length) {
         throw new HttpError(502, '테스트 대화의 X Chat 메시지를 검증하거나 읽지 못했습니다.');
       }
       return result.events.flatMap(({ event, originalB64 }) => {
-        if (!blobs.has(originalB64) || event.type !== 'message' || event.senderId !== testerId || !externalId(event.id)) return [];
+        const id = eventIds.get(originalB64);
+        if (!id || event.type !== 'message' || event.senderId !== testerId) return [];
         const text = event.content?.text?.trim() ?? '';
         if (!prefix.test(text)) return [];
         const prompt = text.replace(prefix, '').trim().slice(0, 800);
-        return prompt ? [{ id: `xchat:${botId}:${event.id}`, platform: 'xchat', account: botId, target: event.id, prompt }] : [];
+        return prompt ? [{ id: `xchat:${botId}:${id}`, platform: 'xchat', account: botId, target: id, prompt }] : [];
       });
     },
   };

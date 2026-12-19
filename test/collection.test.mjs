@@ -47,9 +47,9 @@ test('X Chat imports only the designated test DM and keeps it out of publishing'
     }
     assert.equal(url.pathname, '/2/chat/conversations/700/events');
     return Response.json({ data: [
-      { sender_id: '700', encoded_event: 'test-message' },
-      { sender_id: '800', encoded_event: 'other-sender' },
-      { sender_id: '700', encoded_event: 'ordinary-message' },
+      { id: '710', sender_id: '700', encoded_event: 'test-message' },
+      { id: '712', sender_id: '800', encoded_event: 'other-sender' },
+      { id: '711', sender_id: '700', encoded_event: 'ordinary-message' },
     ], meta: { conversation_key_events: ['key-event'] } });
   };
   let unlocks = 0;
@@ -60,8 +60,8 @@ test('X Chat imports only the designated test DM and keeps it out of publishing'
       async decryptEventsAsync({ events }) {
         assert.deepEqual(events, ['key-event', 'test-message', 'ordinary-message']);
         return { errors: {}, events: [
-          { originalB64: 'test-message', event: { type: 'message', id: '710', senderId: '700', content: { text: 'YouKnowWhat 테스트: 코알라?' } } },
-          { originalB64: 'ordinary-message', event: { type: 'message', id: '711', senderId: '700', content: { text: '개인 메시지' } } },
+          { originalB64: 'test-message', event: { type: 'message', id: '118caaae-0208-4dff-9308-42c7efecea70', senderId: '700', content: { text: 'YouKnowWhat 테스트: 코알라?' } } },
+          { originalB64: 'ordinary-message', event: { type: 'message', id: 'e7b14dae-ab24-4df1-b0a1-5ef0c85d2f63', senderId: '700', content: { text: '개인 메시지' } } },
         ] };
       },
     }),
@@ -81,6 +81,7 @@ test('X Chat imports only the designated test DM and keeps it out of publishing'
   assert.equal(unlocks, 1);
   const { items } = await fetch(`${base}/ops/inbox`, { headers }).then((res) => res.json());
   assert.equal(items.length, 1);
+  assert.equal(items[0].id, 'xchat:600:710');
   assert.equal(items[0].status, 'ready');
   const posted = await fetch(`${base}/ops/inbox/${items[0].id}/publish`, { method: 'POST', headers, body: '{}' });
   assert.equal(posted.status, 409);
