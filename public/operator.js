@@ -219,7 +219,7 @@ get('#preview').addEventListener('submit', (event) => {
 function collectionSummary(result) {
   if (!result) return '';
   const x = result.baseline ? 'X 조회 기준을 설정했습니다.' : `X 멘션 ${result.x}건을 추가했습니다.`;
-  return [x, `Codex 초안 ${result.drafts}건을 만들었습니다.`, result.more ? 'X 조회가 다음 실행에서 이어집니다.' : '', ...result.errors].filter(Boolean).join(' ');
+  return [x, `초안 ${result.drafts}건을 만들었습니다.`, result.more ? 'X 조회가 다음 실행에서 이어집니다.' : '', ...result.errors].filter(Boolean).join(' ');
 }
 
 async function refresh() {
@@ -228,12 +228,12 @@ async function refresh() {
     `Instagram ${settings.instagram ? '환경값 설정됨' : '설정 전'}`,
     `X ${settings.x.account ? `@${settings.x.account} 연결됨` : '연결 전'}`,
     `게시 허용 ${['instagram', 'x'].filter((name) => settings.publish[name]).map((name) => name === 'x' ? 'X' : 'Instagram').join(', ') || '꺼짐'}`,
-    `답글 생성 ${settings.model === 'codex' ? '로컬 Codex' : settings.model === 'api' ? 'OpenAI API' : '저장된 예시로 시연'}`,
+    `답글 생성 ${settings.model ? 'Claude Agent SDK · OpenAI API' : '저장된 예시로 시연'}`,
   ].join(' · ');
   connect.disabled = !settings.x.configured;
   poll.disabled = !settings.x.account;
-  get('#search').disabled = settings.model !== 'api';
-  if (settings.model !== 'api') get('#search').checked = false;
+  get('#search').disabled = !settings.search;
+  if (!settings.search) get('#search').checked = false;
   const { minutes, running, last } = settings.collection;
   runCollection.disabled = !minutes || running;
   get('#collection-status').textContent = minutes

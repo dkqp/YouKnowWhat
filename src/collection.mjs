@@ -2,13 +2,13 @@ import { HttpError } from './http.mjs';
 
 export function collectionSettings(env) {
   const minutes = Number(env.MENTION_INTERVAL_MINUTES || 0);
-  const limit = Number(env.CODEX_DRAFTS_PER_RUN || 5);
+  const limit = Number(env.DRAFTS_PER_RUN || env.CODEX_DRAFTS_PER_RUN || 5);
   if (!Number.isInteger(minutes) || minutes < 0 || minutes > 1440) throw new Error('MENTION_INTERVAL_MINUTES는 0~1440 사이의 정수여야 합니다.');
-  if (!Number.isInteger(limit) || limit < 1 || limit > 15) throw new Error('CODEX_DRAFTS_PER_RUN은 1~15 사이의 정수여야 합니다.');
+  if (!Number.isInteger(limit) || limit < 1 || limit > 15) throw new Error('DRAFTS_PER_RUN은 1~15 사이의 정수여야 합니다.');
   return { minutes, limit };
 }
 
-export function createCollection({ minutes, limit, store, pollX, preparePrompt, busyItems, draftWithCodex }) {
+export function createCollection({ minutes, limit, store, pollX, preparePrompt, busyItems, draftBatch }) {
   let running = false;
   let last = null;
 
@@ -38,7 +38,7 @@ export function createCollection({ minutes, limit, store, pollX, preparePrompt, 
         result.errors.push(report(error, 'X 멘션을 가져오지 못했습니다.'));
       }
 
-      for (const item of store.pending(Date.now(), limit + busyItems.size)) {
+      for (const item of draftBatch ? store.pending(Date.now(), limit + busyItems.size) : []) {
         if (batch.length >= limit) break;
         if (busyItems.has(item.id)) continue;
         busyItems.add(item.id);
@@ -56,7 +56,7 @@ export function createCollection({ minutes, limit, store, pollX, preparePrompt, 
 
       if (batch.length) {
         try {
-          const drafts = await draftWithCodex(batch.map(({ prompt }) => prompt));
+          const drafts = await draftBatch(batch.map(({ prompt }) => prompt));
           for (const [index, item] of batch.entries()) {
             result.drafts += store.saveDraft(item.id, item.prompt, drafts[index]);
           }

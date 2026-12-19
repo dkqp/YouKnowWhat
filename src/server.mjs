@@ -2,13 +2,13 @@ import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { HttpError, externalId, matches, readBody, readJson } from './http.mjs';
-import { createCodexDrafter } from './codex.mjs';
+import { createAgentDrafter } from './agent.mjs';
 import { collectionSettings, createCollection } from './collection.mjs';
 import { instagram, xPlatform } from './platforms.mjs';
-import { exampleReply, generateReply } from './replies.mjs';
+import { exampleReply, researchReply } from './replies.mjs';
 import { openStore } from './store.mjs';
 
-export function buildApp(env = process.env, fetcher = fetch, { draftWithCodex = createCodexDrafter(env) } = {}) {
+export function buildApp(env = process.env, fetcher = fetch, options = {}) {
   const host = env.HOST || '127.0.0.1';
   const port = Number(env.PORT || 8788);
   const base = new URL(env.PUBLIC_ORIGIN || `http://localhost:${port}`);
@@ -30,13 +30,14 @@ export function buildApp(env = process.env, fetcher = fetch, { draftWithCodex = 
   const x = xPlatform({ clientId: env.X_CLIENT_ID, clientSecret: env.X_CLIENT_SECRET,
     userId: env.X_BOT_USER_ID, origin: base.origin }, store, fetcher);
   const publish = { instagram: env.IG_ALLOW_PUBLISH === 'true', x: env.X_ALLOW_PUBLISH === 'true' };
-  const model = { key: env.OPENAI_API_KEY, model: env.OPENAI_MODEL, fetcher };
-  const modelReady = Boolean(model.key && model.model);
+  const model = { key: env.OPENAI_API_KEY?.trim(), model: env.OPENAI_MODEL?.trim() || 'gpt-6-luna' };
+  if (!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(model.model)) throw new Error('OPENAI_MODEL 형식을 확인해 주세요.');
+  const draftBatch = options.draftBatch ?? (model.key ? createAgentDrafter({ ...model, python: env.LITELLM_PYTHON || undefined }) : null);
   const expectedAuth = password ? `Basic ${Buffer.from(`operator:${password}`).toString('base64')}` : null;
   const busyItems = new Set();
   let polling = false;
   let nextCleanup = 0;
-  const collection = createCollection({ ...schedule, store, busyItems, preparePrompt, draftWithCodex,
+  const collection = createCollection({ ...schedule, store, busyItems, preparePrompt, draftBatch,
     pollX: () => x.status() ? pollX() : null,
   });
 
@@ -86,8 +87,10 @@ export function buildApp(env = process.env, fetcher = fetch, { draftWithCodex = 
   }
 
   async function draftForOperator(prompt, search) {
-    if (schedule.minutes) return (await draftWithCodex([prompt]))[0];
-    return generateReply(prompt, { ...model, search });
+    if (!draftBatch) return exampleReply(prompt);
+    const research = search && model.key ? await researchReply(prompt, { ...model, fetcher }) : null;
+    const [draft] = await draftBatch([prompt], research?.text);
+    return research ? { ...draft, sources: research.sources } : draft;
   }
 
   async function manageItem(id, action, body) {
@@ -182,7 +185,7 @@ export function buildApp(env = process.env, fetcher = fetch, { draftWithCodex = 
       }
       if (pathname === '/ops/status' && req.method === 'GET') {
         return send(200, { x: { configured: x.configured, account: x.status() }, instagram: ig.ready, publish,
-          model: schedule.minutes ? 'codex' : modelReady ? 'api' : null, collection: collection.status(),
+          model: draftBatch ? 'claude-agent-sdk' : null, search: Boolean(model.key), collection: collection.status(),
         });
       }
       if (pathname === '/ops/inbox' && req.method === 'GET') return send(200, { items: store.all() });

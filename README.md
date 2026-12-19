@@ -2,17 +2,21 @@
 
 You know what? is a personal comedy bot for X and Instagram. Give it a peculiar question or a ridiculous claim in a mention, and it drafts a playful reply. The operator can edit drafts and publish them one at a time or select several to publish together.
 
-The app runs as a single Node.js process with SQLite. It periodically polls X for mentions and processes Instagram notifications received through a webhook. A local Codex CLI signed in with ChatGPT can draft replies for both platforms.
+The app uses Node.js and SQLite. It polls X for mentions and processes Instagram notifications received through a webhook. For each draft batch, the Claude Agent SDK calls a local LiteLLM bridge, which translates its Messages request for the OpenAI API.
 
 ## Run locally
 
-Use Node.js 24 or later. The app has no npm dependencies.
+Use Node.js 24 or later. For live draft generation, also install Python 3.12 and the bridge dependencies. The same setup works on macOS and Linux with the SDK's bundled CLI for the host platform.
 
 ```sh
-npm start
+npm ci
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -r model_bridge/requirements.txt
 ```
 
-With the default settings, open `http://localhost:8788` to try four sample replies. Open `/operator` to preview answers about a koala's drinking habits, an octopus quitting its job, cats being landlords, and a simple statement. The home page, privacy policy, and data deletion instructions are available without connecting any accounts.
+Copy `.env.example` to `.env` if needed. Set `OPENAI_API_KEY` to your existing OpenAI Platform key. Drafts default to `gpt-6-luna`, which you can override with `OPENAI_MODEL`. `LITELLM_PYTHON` can point to an absolute Python executable path if you installed the dependencies outside `.venv`.
+
+Run `npm start` and open `http://localhost:8788/operator`. The built-in examples are available with an empty API key. The home page, privacy policy, and data deletion instructions are available without connecting any accounts.
 
 | Path | Purpose |
 | --- | --- |
@@ -37,7 +41,7 @@ In the X Developer Console, open **User authentication settings** for the app an
 
 Copy `.env.example` to `.env` if you do not already have one. Set `PUBLIC_ORIGIN=http://127.0.0.1:8788` so the generated callback matches the console entry. In the app's **Keys and Tokens** section, find the **OAuth 2.0 Client ID** and **Client Secret**. Paste them into `X_CLIENT_ID` and `X_CLIENT_SECRET` in your local `.env`. Set `X_BOT_USER_ID` to the bot account's numeric user ID and generate `TOKEN_ENCRYPTION_KEY` using the command in `.env.example`. Check the API credit balance in the console. Scheduled reads can consume credits even with publishing disabled. [X app settings](https://docs.x.com/fundamentals/developer-apps) · [User ID lookup](https://docs.x.com/x-api/users/get-user-by-username) · [X API pricing](https://docs.x.com/x-api/getting-started/pricing)
 
-1. Confirm `codex login status` reports a ChatGPT sign-in. Set `CODEX_BIN` to the absolute executable path if Codex is unavailable on the app's `PATH`. Keep `X_ALLOW_PUBLISH=false` and `IG_ALLOW_PUBLISH=false` for a draft-only test. Set `MENTION_INTERVAL_MINUTES=15` to enable Codex drafting and periodic collection. [Codex authentication](https://learn.chatgpt.com/docs/auth)
+1. Set the OpenAI API key and install the Python dependencies as described above. Keep `X_ALLOW_PUBLISH=false` and `IG_ALLOW_PUBLISH=false` for a draft-only test. Set `MENTION_INTERVAL_MINUTES=15` for periodic collection. You can verify the model first with **답글 미리보기** (Reply preview), which works even with scheduling disabled.
 2. Run `npm start`, then open `http://127.0.0.1:8788/operator`. Select **X 연결** (Connect X) and authorize the bot account. Select **X 멘션 가져오기** (Fetch X mentions) once to establish the starting point for new mentions.
 3. From a different public test account, create a new post that starts with the bot's `@handle`. Select **지금 수집하고 초안 만들기** (Collect and draft now) in the operator screen. The draft is ready to review when it shows **검토 가능** (Ready for review).
 
@@ -45,11 +49,11 @@ For X, the app calls `GET /2/users/{id}/mentions` at each scheduled interval. X 
 
 ## Collect, review, and publish
 
-The scheduler runs while the app process is active. Set `MENTION_INTERVAL_MINUTES=0` to disable it. `CODEX_DRAFTS_PER_RUN` caps the number of drafts per run and defaults to five. Failed drafts become eligible for retry after 30 minutes. An operator can retry sooner from `/operator`.
+The scheduler runs while the app process is active. Set `MENTION_INTERVAL_MINUTES=0` to disable it. `DRAFTS_PER_RUN` caps the number of drafts per run and defaults to five. Existing `.env` files can still use `CODEX_DRAFTS_PER_RUN`. When the OpenAI key is absent, collection queues mentions for review and skips model generation. Failed drafts become eligible for retry after 30 minutes. An operator can retry sooner from `/operator`.
 
 Instagram notifications are queued through the public HTTPS webhook. On its next run, the app fetches the original caption or comment and drafts a reply. The [registration guide in Korean](registration.md) includes Instagram's Facebook Login and webhook setup.
 
-Scheduled drafts use `codex exec` and the local ChatGPT sign-in. The same mode powers operator previews and regeneration. The Codex subprocess receives the text to draft from. It has web search disabled and does not inherit social account credentials. With the schedule disabled, the operator can use built-in examples or configure `OPENAI_API_KEY` and `OPENAI_MODEL` for on-demand Responses API drafts with optional web search. [Codex non-interactive mode](https://learn.chatgpt.com/docs/non-interactive-mode) · [Responses API web search](https://developers.openai.com/api/docs/guides/tools-web-search)
+Scheduled drafts, operator previews, and regeneration all use Claude Agent SDK through the LiteLLM bridge. The SDK runs with tools and session persistence disabled. It authenticates to the loopback bridge using a temporary token. The bridge authenticates to OpenAI with the Platform key. For previews, the operator can select **웹 검색 사용** (Use web search) to retrieve source notes through the OpenAI Responses API before the SDK drafts the reply. Sources appear next to the preview. [Claude Agent SDK options](https://code.claude.com/docs/en/agent-sdk/typescript) · [LiteLLM Messages](https://docs.litellm.ai/docs/anthropic_unified) · [Responses API web search](https://developers.openai.com/api/docs/guides/tools-web-search)
 
 To publish later, use the operator screen to review and edit each draft. Use the individual publish button or select reviewed drafts and send them together. The buttons require `IG_ALLOW_PUBLISH=true` or `X_ALLOW_PUBLISH=true` for the respective platform. If a publish attempt leaves the result uncertain, check the original post before taking further action.
 
@@ -57,4 +61,4 @@ To publish later, use the operator screen to review and edit each draft. Use the
 
 The HTTP server binds to loopback by default. For an external environment, set `PUBLIC_ORIGIN` to the public HTTPS origin, configure the reverse proxy, and set a contact email and operator password. The operator username is `operator`. Keep `.env` and the SQLite data directory off source control. X connection tokens are encrypted with `TOKEN_ENCRYPTION_KEY`. If you move the existing database to another host, keep its matching key or reconnect X on the new host.
 
-Run `npm test` to check the collection and review flow with a fake Codex executable and mocked platform responses.
+Run `npm test` to check draft validation, collection, search, and review using mocked platform and model responses.

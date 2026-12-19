@@ -1,0 +1,6 @@
+litellm==1.110.2
+uvicorn==0.54.0
+starlette==1.10.0
+fastapi==0.165.0
+orjson==3.13.0
+soundfile==0.14.0

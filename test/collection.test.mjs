@@ -1,44 +1,47 @@
 import assert from 'node:assert/strict';
 import { createHmac, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { test } from 'node:test';
-import { createCodexDrafter } from '../src/codex.mjs';
+import { createAgentDrafter } from '../src/agent.mjs';
 import { buildApp } from '../src/server.mjs';
 import { openStore } from '../src/store.mjs';
 
-test('local Codex subprocess keeps ChatGPT auth and cannot inherit posting credentials', async (t) => {
-  const folder = await mkdtemp(join(tmpdir(), 'ykw-test-'));
-  t.after(() => rm(folder, { recursive: true, force: true }));
-  const codex = join(folder, 'codex');
-  await writeFile(codex, `#!/usr/bin/env node
-const fs = require('node:fs');
-const assert = require('node:assert/strict');
-for (const key of ['IG_ACCESS_TOKEN', 'X_CLIENT_SECRET', 'OPENAI_API_KEY', 'CODEX_API_KEY', 'CODEX_ACCESS_TOKEN']) {
-  assert.equal(process.env[key], undefined);
-}
-const args = process.argv.slice(2);
-if (args[0] === 'login') {
-  console.log(process.env.HOME.endsWith('api-user') ? 'Logged in using an API key' : 'Logged in using ChatGPT');
-  return;
-}
-assert.ok(args.includes('--ignore-user-config'));
-assert.ok(args.includes('--ephemeral'));
-assert.ok(args.includes('read-only'));
-assert.ok(args.includes('shell_tool'));
-const output = args[args.indexOf('--output-last-message') + 1];
-const items = JSON.parse(fs.readFileSync(0, 'utf8'));
-fs.writeFileSync(output, JSON.stringify({ replies: items.reverse().map(({ number, prompt }) => ({ number, text: prompt })) }));
-`, { mode: 0o700 });
-  const env = { CODEX_BIN: codex, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: folder,
-    IG_ACCESS_TOKEN: 'test-secret', X_CLIENT_SECRET: 'test-secret', OPENAI_API_KEY: 'test-secret',
-    CODEX_API_KEY: 'test-secret', CODEX_ACCESS_TOKEN: 'test-secret',
-  };
-  const drafts = await createCodexDrafter(env)(['코알라?', '문어?']);
+test('Agent SDK receives isolated credentials and verifies reply numbers', async () => {
+  let closed = 0;
+  let invalid = false;
+  const draft = createAgentDrafter({ key: 'provider-key', model: 'example-model' }, {
+    startBridge: async ({ key, childEnv }) => {
+      assert.equal(key, 'provider-key');
+      assert.deepEqual(Object.keys(childEnv).sort(), ['HOME', 'LANG', 'PATH']);
+      return { url: 'http://127.0.0.1:5000', token: 'bridge-token', close: () => closed++ };
+    },
+    agentQuery: ({ prompt, options }) => {
+      assert.deepEqual(options.tools, []);
+      assert.deepEqual(options.settingSources, []);
+      assert.equal(options.strictMcpConfig, true);
+      assert.equal(options.persistSession, false);
+      assert.equal(options.env.ANTHROPIC_AUTH_TOKEN, 'bridge-token');
+      assert.equal(options.env.ANTHROPIC_BASE_URL, 'http://127.0.0.1:5000');
+      assert.equal(options.env.OPENAI_API_KEY, undefined);
+      assert.equal(options.env.X_CLIENT_SECRET, undefined);
+      const { items } = JSON.parse(prompt);
+      return {
+        close() {},
+        async *[Symbol.asyncIterator]() {
+          const replies = items.reverse().map(({ number, prompt: text }) => ({ number: invalid ? 0 : number, text }));
+          yield { type: 'result', subtype: 'success', result: JSON.stringify({ replies }) };
+        },
+      };
+    },
+  });
+  const drafts = await draft(['코알라?', '문어?']);
   assert.deepEqual(drafts.map(({ text }) => text), ['코알라?', '문어?']);
-  await assert.rejects(createCodexDrafter({ ...env, HOME: join(folder, 'api-user') })(['가상 입력']), /ChatGPT로 로그인/);
+  invalid = true;
+  await assert.rejects(draft(['코알라?', '문어?']), /멘션별 초안/);
+  assert.equal(closed, 2);
 });
 
 test('one collection checks X and drains Instagram, then operator explicitly publishes', async (t) => {
@@ -78,7 +81,7 @@ test('one collection checks X and drains Instagram, then operator explicitly pub
     assert.fail(`unexpected request to ${url.pathname}`);
   };
   const { server } = buildApp(env, fetcher, {
-    draftWithCodex: async (prompts) => {
+    draftBatch: async (prompts) => {
       draftInputs.push(prompts);
       attempts++;
       if (attempts === 1) {
@@ -139,4 +142,41 @@ test('one collection checks X and drains Instagram, then operator explicitly pub
   assert.deepEqual(responses.map(({ status }) => status).sort(), [200, 409]);
   assert.equal(posts.length, 1);
   assert.equal(JSON.parse(posts[0]).reply.in_reply_to_tweet_id, '611');
+});
+
+test('preview uses the Agent SDK with scheduling disabled and keeps web citations', async (t) => {
+  const env = { DB_PATH: ':memory:', OPENAI_API_KEY: 'research-key', PUBLIC_ORIGIN: 'https://bot.example.test',
+    CONTACT_EMAIL: 'operator@example.test', OPERATOR_PASSWORD: 'mock-password-long' };
+  const { server } = buildApp(env, async (address, options) => {
+    assert.equal(address, 'https://api.openai.com/v1/responses');
+    const body = JSON.parse(options.body);
+    assert.deepEqual(body.tools, [{ type: 'web_search' }]);
+    assert.equal(body.store, false);
+    return Response.json({ output: [{ type: 'message', content: [{
+      type: 'output_text', text: '유칼립투스 잎을 먹는다.',
+      annotations: [{ type: 'url_citation', title: '연구', url: 'https://example.test/koala' }],
+    }] }] });
+  }, {
+    draftBatch: async (prompts, research) => {
+      assert.deepEqual(prompts, ['코알라가 왜 술을 잘 마실까?']);
+      assert.equal(research, '유칼립투스 잎을 먹는다.');
+      return [{ text: '코알라는 밥부터 해독하죠.', sources: [] }];
+    },
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const address = `http://127.0.0.1:${server.address().port}`;
+  const headers = { Authorization: `Basic ${Buffer.from(`operator:${env.OPERATOR_PASSWORD}`).toString('base64')}`, 'Content-Type': 'application/json' };
+  const status = await fetch(`${address}/ops/status`, { headers }).then((res) => res.json());
+  assert.equal(status.model, 'claude-agent-sdk');
+  assert.equal(status.collection.minutes, 0);
+  const response = await fetch(`${address}/ops/preview`, {
+    method: 'POST', headers,
+    body: JSON.stringify({ text: '코알라가 왜 술을 잘 마실까?', search: true }),
+  });
+  assert.equal(response.status, 200);
+  const { draft } = await response.json();
+  assert.equal(draft.text, '코알라는 밥부터 해독하죠.');
+  assert.deepEqual(draft.sources, [{ title: '연구', url: 'https://example.test/koala' }]);
 });
