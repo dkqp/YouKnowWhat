@@ -33,7 +33,7 @@
 ## X 연결
 
 1. [X Developer Console](https://console.x.com)에서 앱을 생성하고 본인 봇 계정으로 사용할 서버 앱을 등록한다. OAuth 2.0 설정에서 callback을 넣고, Client ID·Secret 및 봇의 숫자 사용자 ID를 환경값에 설정한다. `.env.example`의 방법으로 만든 토큰 암호화 키도 넣는다. OAuth 요청 범위는 `tweet.read`, `users.read`, `tweet.write`, `offline.access`다. [X 앱 설정](https://docs.x.com/fundamentals/developer-apps) · [OAuth 2.0 PKCE](https://docs.x.com/fundamentals/authentication/oauth-2-0/authorization-code)
-2. X 봇 계정의 자동화 라벨과 운영자 계정 연결을 확인한다. `/operator`에서 **X 연결**을 누르고 설정한 봇 계정으로 승인한다. OAuth 콜백이 `/2/users/me`로 해당 계정임을 확인한다. [자동화 계정 라벨](https://help.x.com/en/using-x/automated-account-labels)
+2. 공개 답글에 사용할 일반 X 계정을 정하고 그 계정의 숫자 ID를 `X_BOT_USER_ID`에 넣는다. `/operator`에서 **X 연결**을 누르고 그 계정으로 승인한다. OAuth 콜백이 `/2/users/me`로 승인 계정을 확인한다. Developer Console의 앱 아래에서 발급하는 X Chat 봇은 전용 토큰으로 동작하며, 문서상 공개 답글에 필요한 `tweet.write` 권한을 발급하지 않는다. [자동화 계정 라벨](https://help.x.com/en/using-x/automated-account-labels) · [X Chat 봇](https://docs.x.com/xchat/bots) · [게시 권한](https://docs.x.com/x-api/posts/create-post)
 3. **X 멘션 가져오기**를 처음 누르면 기준을 설정한다. 그 뒤 테스트 계정으로 `@봇핸들 문어는 왜 퇴사를 못 할까?`를 새로 작성하고 다시 가져온다. 이 시제품은 공개 프로필 작성자의 직접 호출만 담는다. 초안 검토 후 게시 시험에서는 `X_ALLOW_PUBLISH=true`를 설정하고 원글 아래에 게시한다. 초기 답글은 링크 없이 시험한다. [멘션 조회](https://docs.x.com/x-api/users/get-mentions) · [호출에 대한 답글](https://docs.x.com/x-api/posts/manage-tweets/introduction)
 4. API 사용 전 콘솔에서 크레딧과 지출 상한을 확인한다. [X 요금](https://docs.x.com/x-api/getting-started/pricing)
 

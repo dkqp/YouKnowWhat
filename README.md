@@ -30,6 +30,8 @@ Run `npm start` and open `http://localhost:8788/operator`. The built-in examples
 
 ## Test X on a Mac
 
+Choose a regular X account to handle public mentions and replies. The operator screen authorizes that account through OAuth 2.0. A Chat bot created under an app in the Developer Console uses its own bot token. Its documented scopes omit `tweet.write`, which the public reply endpoint requires. [X Chat bots](https://docs.x.com/xchat/bots) · [Create a Post](https://docs.x.com/x-api/posts/create-post)
+
 In the X Developer Console, open **User authentication settings** for the app and use these values for a test on the same Mac as your browser.
 
 | Console field | Value |
@@ -39,7 +41,7 @@ In the X Developer Console, open **User authentication settings** for the app an
 | Callback URI / Redirect URL | `http://127.0.0.1:8788/auth/x/callback` |
 | Website URL | `https://github.com/dkqp/YouKnowWhat` |
 
-Copy `.env.example` to `.env` if you do not already have one. Set `PUBLIC_ORIGIN=http://127.0.0.1:8788` so the generated callback matches the console entry. In the app's **Keys and Tokens** section, find the **OAuth 2.0 Client ID** and **Client Secret**. Paste them into `X_CLIENT_ID` and `X_CLIENT_SECRET` in your local `.env`. Set `X_BOT_USER_ID` to the bot account's numeric user ID and generate `TOKEN_ENCRYPTION_KEY` using the command in `.env.example`. Check the API credit balance in the console. Scheduled reads can consume credits even with publishing disabled. [X app settings](https://docs.x.com/fundamentals/developer-apps) · [User ID lookup](https://docs.x.com/x-api/users/get-user-by-username) · [X API pricing](https://docs.x.com/x-api/getting-started/pricing)
+Copy `.env.example` to `.env` if you do not already have one. Set `PUBLIC_ORIGIN=http://127.0.0.1:8788` so the generated callback matches the console entry. In the app's **Keys and Tokens** section, find the **OAuth 2.0 Client ID** and **Client Secret**. Paste them into `X_CLIENT_ID` and `X_CLIENT_SECRET` in your local `.env`. Set `X_BOT_USER_ID` to the numeric user ID of the regular X account you selected and generate `TOKEN_ENCRYPTION_KEY` using the command in `.env.example`. Check the API credit balance in the console. Scheduled reads can consume credits even with publishing disabled. [X app settings](https://docs.x.com/fundamentals/developer-apps) · [User ID lookup](https://docs.x.com/x-api/users/get-user-by-username) · [X API pricing](https://docs.x.com/x-api/getting-started/pricing)
 
 1. Set the OpenAI API key and install the Python dependencies as described above. Keep `X_ALLOW_PUBLISH=false` and `IG_ALLOW_PUBLISH=false` for a draft-only test. Set `MENTION_INTERVAL_MINUTES=15` for periodic collection. You can verify the model first with **답글 미리보기** (Reply preview), which works even with scheduling disabled.
 2. Run `npm start`, then open `http://127.0.0.1:8788/operator`. Select **X 연결** (Connect X) and authorize the bot account. Select **X 멘션 가져오기** (Fetch X mentions) once to establish the starting point for new mentions.
