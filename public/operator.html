@@ -16,6 +16,7 @@
       <div class="controls">
         <button id="connect-x" type="button" disabled>X 연결</button>
         <button id="poll-x" type="button" disabled>X 멘션 가져오기</button>
+        <button id="poll-x-chat" type="button" hidden disabled>X 테스트 DM 가져오기</button>
         <button id="run-collection" type="button" disabled>지금 수집하고 초안 만들기</button>
         <button id="reload" type="button">새로고침</button>
       </div>
@@ -35,7 +36,7 @@
       <ul class="sources" id="preview-sources"></ul>
     </section>
     <section class="panel">
-      <h2>받은 멘션</h2>
+      <h2>받은 멘션과 테스트 DM</h2>
       <div class="controls" id="batch-controls" hidden>
         <button id="publish-selected" class="primary" type="button" disabled>선택한 답글 게시</button>
         <span class="status" id="selected-count" aria-live="polite"></span>

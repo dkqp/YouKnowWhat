@@ -7,6 +7,7 @@ import { collectionSettings, createCollection } from './collection.mjs';
 import { instagram, xPlatform } from './platforms.mjs';
 import { exampleReply, researchReply } from './replies.mjs';
 import { openStore } from './store.mjs';
+import { xChatTest } from './x-chat.mjs';
 
 export function buildApp(env = process.env, fetcher = fetch, options = {}) {
   const host = env.HOST || '127.0.0.1';
@@ -29,6 +30,8 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
     token: env.IG_ACCESS_TOKEN, secret: env.META_APP_SECRET, verifyToken: env.META_VERIFY_TOKEN }, fetcher);
   const x = xPlatform({ clientId: env.X_CLIENT_ID, clientSecret: env.X_CLIENT_SECRET,
     userId: env.X_BOT_USER_ID, origin: base.origin }, store, fetcher);
+  const xChat = xChatTest({ token: env.X_CHAT_BOT_TOKEN?.trim(), pin: env.X_CHAT_BOT_PIN?.trim(),
+    botId: env.X_BOT_USER_ID, testerId: env.X_CHAT_TEST_USER_ID }, fetcher, options.connectChat);
   const publish = { instagram: env.IG_ALLOW_PUBLISH === 'true', x: env.X_ALLOW_PUBLISH === 'true' };
   const model = { key: env.OPENAI_API_KEY?.trim(), model: env.OPENAI_MODEL?.trim() || 'gpt-6-luna' };
   if (!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(model.model)) throw new Error('OPENAI_MODEL 형식을 확인해 주세요.');
@@ -36,6 +39,7 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
   const expectedAuth = password ? `Basic ${Buffer.from(`operator:${password}`).toString('base64')}` : null;
   const busyItems = new Set();
   let polling = false;
+  let pollingChat = false;
   let nextCleanup = 0;
   const collection = createCollection({ ...schedule, store, busyItems, preparePrompt, draftBatch,
     pollX: () => x.status() ? pollX() : null,
@@ -93,6 +97,21 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
     return research ? { ...draft, sources: research.sources } : draft;
   }
 
+  async function pollChat() {
+    if (pollingChat) throw new HttpError(409, '이미 테스트 DM을 가져오고 있습니다.');
+    pollingChat = true;
+    try {
+      const items = await xChat.readMessages();
+      const count = store.ingest(items);
+      // Draft one message per operator request. A later call can pick up a saved DM.
+      const next = draftBatch && items.find(({ id }) => store.get(id)?.status === 'new' && !busyItems.has(id));
+      if (next) await manageItem(next.id, 'draft', {});
+      return { count, drafts: next ? 1 : 0 };
+    } finally {
+      pollingChat = false;
+    }
+  }
+
   async function manageItem(id, action, body) {
     const item = store.get(id);
     if (!item) throw new HttpError(404, '멘션을 찾을 수 없습니다.');
@@ -104,7 +123,7 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
       if (action === 'draft') {
         const prompt = await preparePrompt(item);
         if (!prompt) return { ignored: true };
-        const draft = await draftForOperator(prompt, body.search === true);
+        const draft = await draftForOperator(prompt, body.search === true && item.platform !== 'xchat');
         if (draft) store.saveDraft(id, prompt, draft);
         else store.savePrompt(id, prompt);
         return { draft, prompt };
@@ -185,6 +204,7 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
       }
       if (pathname === '/ops/status' && req.method === 'GET') {
         return send(200, { x: { configured: x.configured, account: x.status() }, instagram: ig.ready, publish,
+          xChat: { configured: xChat.configured, pinConfigured: xChat.pinConfigured },
           model: draftBatch ? 'claude-agent-sdk' : null, search: Boolean(model.key), collection: collection.status(),
         });
       }
@@ -197,6 +217,7 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
           return send(200, { url: authorizationUrl });
         }
         if (pathname === '/ops/x/poll') return send(200, await pollX());
+        if (pathname === '/ops/x/chat/poll') return send(200, await pollChat());
         if (pathname === '/ops/collection/run') return send(200, await collection.collect());
         if (pathname === '/ops/preview') {
           return send(200, { draft: await draftForOperator(inputText(body.text), body.search === true) });

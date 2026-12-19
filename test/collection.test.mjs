@@ -32,6 +32,60 @@ test('X connection identifies a mismatched account without storing its credentia
   assert.equal(x.status(), 'fixture_bot');
 });
 
+test('X Chat imports only the designated test DM and keeps it out of publishing', async (t) => {
+  const env = { DB_PATH: ':memory:', PUBLIC_ORIGIN: 'https://bot.example.test', CONTACT_EMAIL: 'operator@example.test',
+    OPERATOR_PASSWORD: 'mock-password-long', X_ALLOW_PUBLISH: 'true', X_BOT_USER_ID: '600',
+    X_CHAT_BOT_TOKEN: 'xcbot_fixture', X_CHAT_BOT_PIN: 'fixture-pin', X_CHAT_TEST_USER_ID: '700' };
+  const fetcher = async (address, options) => {
+    const url = new URL(address);
+    assert.equal(url.host, 'api.x.com');
+    assert.equal(options.headers.Authorization, 'Bearer xcbot_fixture');
+    assert.notEqual(options.method, 'POST');
+    if (url.pathname === '/2/users/me') return Response.json({ data: { id: '600' } });
+    if (url.pathname === '/2/users/600/public_keys') {
+      return Response.json({ data: [{ public_key_version: '20', juicebox_config: { token_map: [] } }] });
+    }
+    assert.equal(url.pathname, '/2/chat/conversations/700/events');
+    return Response.json({ data: [
+      { sender_id: '700', encoded_event: 'test-message' },
+      { sender_id: '800', encoded_event: 'other-sender' },
+      { sender_id: '700', encoded_event: 'ordinary-message' },
+    ], meta: { conversation_key_events: ['key-event'] } });
+  };
+  let unlocks = 0;
+  const { server } = buildApp(env, fetcher, {
+    connectChat: async () => ({
+      unlock: async (pin) => { assert.equal(pin, 'fixture-pin'); unlocks++; },
+      setIdentity: ({ userId }) => assert.equal(userId, '600'),
+      async decryptEventsAsync({ events }) {
+        assert.deepEqual(events, ['key-event', 'test-message', 'ordinary-message']);
+        return { errors: {}, events: [
+          { originalB64: 'test-message', event: { type: 'message', id: '710', senderId: '700', content: { text: 'YouKnowWhat 테스트: 코알라?' } } },
+          { originalB64: 'ordinary-message', event: { type: 'message', id: '711', senderId: '700', content: { text: '개인 메시지' } } },
+        ] };
+      },
+    }),
+    draftBatch: async (prompts) => {
+      assert.deepEqual(prompts, ['코알라?']);
+      return [{ text: '밥부터 해독하죠.', sources: [] }];
+    },
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const headers = { Authorization: `Basic ${Buffer.from('operator:mock-password-long').toString('base64')}`, 'Content-Type': 'application/json' };
+  const poll = () => fetch(`${base}/ops/x/chat/poll`, { method: 'POST', headers, body: '{}' }).then((res) => res.json());
+  assert.deepEqual(await poll(), { count: 1, drafts: 1 });
+  assert.deepEqual(await poll(), { count: 0, drafts: 0 });
+  assert.equal(unlocks, 1);
+  const { items } = await fetch(`${base}/ops/inbox`, { headers }).then((res) => res.json());
+  assert.equal(items.length, 1);
+  assert.equal(items[0].status, 'ready');
+  const posted = await fetch(`${base}/ops/inbox/${items[0].id}/publish`, { method: 'POST', headers, body: '{}' });
+  assert.equal(posted.status, 409);
+});
+
 test('Agent SDK receives isolated credentials and verifies reply numbers', async () => {
   let closed = 0;
   let invalid = false;

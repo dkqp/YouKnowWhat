@@ -53,11 +53,11 @@ async function loadInbox() {
   const inbox = get('#inbox');
   editors.clear();
   inbox.replaceChildren();
-  if (items.length === 0) inbox.append(textNode('p', '아직 받은 멘션이 없습니다.'));
+  if (items.length === 0) inbox.append(textNode('p', '아직 받은 멘션이나 테스트 DM이 없습니다.'));
   for (const item of items) {
     const article = document.createElement('article');
     const state = { new: '수신', ready: '검토 가능', ignored: '호출 문구 없음', sent: '게시됨', review: '게시 결과 확인 필요', sending: '처리 중' };
-    const platform = item.platform === 'x' ? 'X' : 'Instagram';
+    const platform = { x: 'X', xchat: 'X 테스트 DM', instagram: 'Instagram' }[item.platform];
     article.append(textNode('h3', `${platform} · ${state[item.status]}`));
     const context = item.prompt || (item.platform === 'instagram' ? `멘션 ID ${item.comment || item.target}` : '');
     article.append(textNode('p', context));
@@ -199,6 +199,12 @@ poll.addEventListener('click', () => act(poll, async () => {
 }));
 const reload = get('#reload');
 reload.addEventListener('click', () => act(reload, refresh));
+const pollChat = get('#poll-x-chat');
+pollChat.addEventListener('click', () => act(pollChat, async () => {
+  const { count, drafts } = await api('/ops/x/chat/poll', {});
+  await loadInbox();
+  return `테스트 DM ${count}건을 추가하고 초안 ${drafts}건을 만들었습니다.`;
+}));
 const runCollection = get('#run-collection');
 runCollection.addEventListener('click', () => act(runCollection, async () => {
   const result = await api('/ops/collection/run', {});
@@ -232,6 +238,8 @@ async function refresh() {
   ].join(' · ');
   connect.disabled = !settings.x.configured;
   poll.disabled = !settings.x.account;
+  pollChat.hidden = !settings.xChat.configured;
+  pollChat.disabled = !settings.xChat.pinConfigured;
   get('#search').disabled = !settings.search;
   if (!settings.search) get('#search').checked = false;
   const { minutes, running, last } = settings.collection;
