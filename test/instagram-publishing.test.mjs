@@ -1,0 +1,87 @@
+import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { buildApp } from '../src/server.mjs';
+import { openStore } from '../src/store.mjs';
+
+async function instagramOperator(t, config) {
+  const env = {
+    DB_PATH: ':memory:', PUBLIC_ORIGIN: 'https://bot.example.test', CONTACT_EMAIL: 'operator@example.test',
+    OPERATOR_PASSWORD: 'mock-password-long', IG_ACCOUNT_ID: '300', IG_HANDLE: 'test',
+    IG_ACCESS_TOKEN: 'test-token', META_APP_SECRET: 'test-secret', META_VERIFY_TOKEN: 'test-verify', ...config,
+  };
+  const sent = [];
+  const proof = createHmac('sha256', env.META_APP_SECRET).update(env.IG_ACCESS_TOKEN).digest('hex');
+  const { server } = buildApp(env, async (address, options) => {
+    const url = new URL(address);
+    assert.equal(url.origin, 'https://graph.facebook.com');
+    if (options.method === 'POST') {
+      assert.equal(url.pathname, '/v26.0/300/mentions');
+      assert.equal(options.body.get('appsecret_proof'), proof);
+      const comment = options.body.get('comment_id');
+      sent.push({ comment, text: options.body.get('message') });
+      return comment === '502' ? new Response(null, { status: 503 }) : Response.json({ id: '901' });
+    }
+    assert.equal(url.searchParams.get('appsecret_proof'), proof);
+    return Response.json({ mentioned_comment: { text: '@test 테스트 질문' }, mentioned_media: { caption: '@test 사진 질문' } });
+  }, { draftBatch: async (prompts) => prompts.map((prompt) => ({ text: `초안 ${prompt}`, sources: [] })) });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const headers = { Authorization: `Basic ${Buffer.from(`operator:${env.OPERATOR_PASSWORD}`).toString('base64')}`, 'Content-Type': 'application/json' };
+  const request = (path, data, extra = {}) => fetch(base + path, data === undefined ? { headers } : {
+    method: 'POST', headers: { ...headers, ...extra }, body: JSON.stringify(data),
+  });
+  const notify = async (values) => {
+    const payload = { object: 'instagram', entry: [{ id: '300', changes: values.map(value => ({ field: 'mentions', value })) }] };
+    const signature = createHmac('sha256', env.META_APP_SECRET).update(JSON.stringify(payload)).digest('hex');
+    assert.equal((await request('/webhooks/instagram', payload, { 'X-Hub-Signature-256': `sha256=${signature}` })).status, 200);
+  };
+  const inbox = async () => (await (await request('/ops/inbox')).json()).items;
+  return { request, notify, inbox, sent };
+}
+
+test('the authenticated Instagram test posts only the selected comment and ignores supplied reply text', async (t) => {
+  const { request, notify, inbox, sent } = await instagramOperator(t, {
+    IG_AUTO_PUBLISH_TEST_COMMENT_ID: '501', IG_ALLOW_PUBLISH: 'false', IG_AUTO_PUBLISH: 'false',
+  });
+  await notify([{ media_id: '400', comment_id: '501' }, { media_id: '400', comment_id: '503' }]);
+  for (const id of ['501', '503']) assert.equal((await request(`/ops/inbox/ig:300:c:${id}/draft`, {})).status, 200);
+  const path = '/ops/inbox/ig:300:c:501/auto-publish-test';
+  assert.equal((await request(path, {}, { Authorization: '' })).status, 401);
+  assert.equal((await request('/ops/inbox/ig:300:c:503/auto-publish-test', {})).status, 409);
+  assert.equal((await request('/ops/inbox/ig:300:c:503/publish', { text: '답글' })).status, 409);
+  const results = await Promise.all([request(path, { text: '이 본문은 사용되지 않음' }), request(path, {})]);
+  assert.deepEqual(results.map(r => r.status).sort(), [200, 409]);
+  assert.deepEqual(sent, [{ comment: '501', text: '초안 테스트 질문' }]);
+  assert.deepEqual((await inbox()).map(({ status, posted }) => [status, posted]).sort(), [['ready', null], ['sent', '901']]);
+});
+
+test('scheduled Instagram automation leaves old and caption drafts for review and does not repeat an uncertain send', async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), 'ykw-ig-auto-test-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const db = join(folder, 'app.sqlite');
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-01-01T00:00:00Z') });
+  openStore(db).ingest([{ id: 'ig:300:c:499', platform: 'instagram', account: '300', target: '400', comment: '499' }]);
+  t.mock.timers.tick(1);
+  const { request, notify, inbox, sent } = await instagramOperator(t, {
+    DB_PATH: db, MENTION_INTERVAL_MINUTES: '15', IG_ALLOW_PUBLISH: 'true', IG_AUTO_PUBLISH: 'true',
+  });
+  const events = [{ media_id: '400', comment_id: '501' }, { media_id: '400', comment_id: '502' }, { media_id: '400' }];
+  await notify(events);
+  const run = async () => (await request('/ops/collection/run', {})).json();
+  const first = await run();
+  assert.equal(first.drafts, 4);
+  assert.equal(first.instagramPublished, 1);
+  assert.equal(first.errors.length, 1);
+  const byId = Object.fromEntries((await inbox()).map(item => [item.id, item.status]));
+  assert.deepEqual(byId, { 'ig:300:c:499': 'ready', 'ig:300:c:501': 'sent', 'ig:300:c:502': 'review', 'ig:300:m:400': 'ready' });
+  await notify(events);
+  assert.equal((await run()).instagramPublished, 0);
+  assert.deepEqual(sent.map(item => item.comment), ['501', '502']);
+});
