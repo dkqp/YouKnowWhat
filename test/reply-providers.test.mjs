@@ -209,7 +209,7 @@ test('search quota can degrade to a draft without research or sources', async (t
   const request = await startApp(t, { OPENAI_API_KEY: 'fixture', REPLY_QUOTA_FALLBACK: 'true' }, async address => {
     assert.equal(address, 'https://api.openai.com/v1/responses');
     searches++;
-    return Response.json({ error: { code: 'insufficient_quota' } }, { status: 429 });
+    return Response.json({ error: { code: 'api_key_spend_limit_exceeded' } }, { status: 429 });
   }, { draftBatch: async ([prompt], research, { assessResearch = false } = {}) => {
     assert.equal(research, undefined);
     return [{ text: `초안 ${prompt}`, sources: [], ...(assessResearch ? { needsResearch: true } : {}) }];
