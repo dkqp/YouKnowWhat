@@ -96,13 +96,15 @@ test('the operator can persist each public publishing switch without activating 
   const folder = await mkdtemp(join(tmpdir(), 'ykw-publishing-controls-'));
   t.after(() => rm(folder, { recursive: true, force: true }));
   const config = { DB_PATH: join(folder, 'app.sqlite'), MENTION_INTERVAL_MINUTES: '15',
-    IG_ALLOW_OPERATOR_PUBLISH: 'true', X_ALLOW_OPERATOR_PUBLISH: 'true', IG_AUTO_PUBLISH: 'true' };
+    IG_ALLOW_OPERATOR_PUBLISH: 'true', X_ALLOW_OPERATOR_PUBLISH: 'true', IG_AUTO_PUBLISH: 'true',
+    PUBLIC_SITE_ORIGIN: 'https://public.example.test' };
   const { request, notify, sent } = await instagramOperator(t, config);
   const path = '/ops/publishing';
   const instagramOn = { platform: 'instagram', enabled: true };
   const status = async (send = request) => (await send('/ops/status')).json();
   assert.deepEqual((await status()).publish, { instagram: false, x: false });
   assert.deepEqual((await status()).publishControls, { instagram: true, x: true });
+  assert.match(await (await request('/operator')).text(), /class="public-link" href="https:\/\/public\.example\.test\/"/);
   assert.equal((await request(path, instagramOn, { Authorization: '' })).status, 401);
   assert.equal((await request(path, instagramOn, { Origin: 'https://other.example.test' })).status, 403);
   assert.equal((await request(path, { platform: 'xchat', enabled: true })).status, 400);

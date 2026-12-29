@@ -22,6 +22,12 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
   if (!local && (base.protocol !== 'https:' || !password || password.length < 16 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(env.CONTACT_EMAIL ?? ''))) {
     throw new Error('외부 서비스 주소에는 HTTPS, 연락 이메일, 16자 이상의 운영자 암호가 필요합니다.');
   }
+  const publicSiteOrigin = env.PUBLIC_SITE_ORIGIN?.trim();
+  const publicSite = new URL(publicSiteOrigin || base.href);
+  if (publicSiteOrigin && (publicSite.protocol !== 'https:' || publicSite.href !== `${publicSite.origin}/`)) {
+    throw new Error('PUBLIC_SITE_ORIGIN에는 공개 사이트의 HTTPS 주소만 입력해 주세요.');
+  }
+  const publicSiteHref = publicSite.href.replaceAll('&', '&amp;').replaceAll('"', '&quot;');
   const graphVersion = env.IG_GRAPH_VERSION || 'v26.0';
   if (!/^v\d+\.\d+$/.test(graphVersion)) throw new Error('IG_GRAPH_VERSION 형식을 확인해 주세요.');
   const schedule = collectionSettings(env);
@@ -67,7 +73,10 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
     ['/demo.js', ['demo.js', 'text/javascript; charset=utf-8']],
     ['/operator.js', ['operator.js', 'text/javascript; charset=utf-8']],
     ['/operator.css', ['operator.css', 'text/css; charset=utf-8']],
-  ].map(([route, [file, mime]]) => [route, { mime, content: readFileSync(new URL(`../public/${file}`, import.meta.url), 'utf8') }]));
+  ].map(([route, [file, mime]]) => {
+    const content = readFileSync(new URL(`../public/${file}`, import.meta.url), 'utf8');
+    return [route, { mime, content: route === '/operator' ? content.replace('%%PUBLIC_SITE_HREF%%', () => publicSiteHref) : content }];
+  }));
 
   async function pollX() {
     if (polling) throw new HttpError(409, '이미 X 멘션을 조회하고 있습니다.');

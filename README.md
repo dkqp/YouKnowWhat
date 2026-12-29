@@ -80,4 +80,6 @@ For previews and manual redrafting of public mentions, select **웹 검색 사�
 
 The HTTP server binds to loopback by default. For an external environment, set `PUBLIC_ORIGIN` to the public HTTPS origin, configure the reverse proxy, and set a contact email and operator password. The operator username is `operator`. Keep `.env` and the SQLite data directory off source control. X connection tokens are encrypted with `TOKEN_ENCRYPTION_KEY`. If you move the existing database to another host, keep its matching key or reconnect X on the new host.
 
+If the operator is behind a separate private ingress, set `PUBLIC_SITE_ORIGIN` to the public HTTPS origin used by the **공개 페이지** (Public site) link. Configure the public ingress to expose only the public routes.
+
 Run `npm test` to check draft validation, collection, search, and review using mocked platform and model responses.
