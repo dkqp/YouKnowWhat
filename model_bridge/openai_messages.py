@@ -22,6 +22,17 @@ def error(message, status):
     return JSONResponse({"type": "error", "error": {"type": "api_error", "message": message}}, status)
 
 
+def quota_exhausted(exc):
+    body = getattr(exc, "body", None)
+    problem = body.get("error", body) if isinstance(body, dict) else {}
+    code = getattr(exc, "code", None) or (problem.get("code") if isinstance(problem, dict) else None)
+    return getattr(exc, "status_code", None) == 402 or code in ("insufficient_quota", "billing_hard_limit_reached", "payment_required")
+
+
+def report_quota():
+    print("YKW_OPENAI_QUOTA", file=sys.stderr, flush=True)
+
+
 async def stream_messages(response):
     try:
         async for chunk in response:
@@ -30,7 +41,9 @@ async def stream_messages(response):
             else:
                 frame = chunk.model_dump() if hasattr(chunk, "model_dump") else chunk
                 yield f"event: {frame['type']}\ndata: {json.dumps(frame)}\n\n"
-    except Exception:
+    except Exception as exc:
+        if quota_exhausted(exc):
+            report_quota()
         frame = {"type": "error", "error": {"type": "api_error", "message": "OpenAI stream failed"}}
         yield f"event: error\ndata: {json.dumps(frame)}\n\n"
     finally:
@@ -73,6 +86,9 @@ def create_app(api_key, model, bridge_token):
             return JSONResponse(response.model_dump() if hasattr(response, "model_dump") else response)
         except Exception as exc:
             # Provider errors may include request data or credentials.
+            if quota_exhausted(exc):
+                report_quota()
+                return error("OpenAI API credits are exhausted", 402)
             received = getattr(exc, "status_code", None)
             status = received if isinstance(received, int) and 400 <= received < 600 else 502
             return error("OpenAI request failed", status)

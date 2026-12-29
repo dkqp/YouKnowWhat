@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { createAgentDrafter } from './agent.mjs';
-import { HttpError } from './http.mjs';
+import { HttpError, ServiceLimitError } from './http.mjs';
 import { mechanicalReply, researchReply, tavilyResearchReply } from './replies.mjs';
 
 const modelPatterns = {
@@ -22,38 +22,80 @@ export function createReplySettings(env, store, fetcher, draftOverride) {
     fixedText: env.REPLY_FIXED_TEXT?.trim().normalize('NFC') || '',
     webSearch: env.WEB_SEARCH_PROVIDER?.trim() || 'auto',
     searchByDefault: false,
+    quotaFallback: env.REPLY_QUOTA_FALLBACK === 'true',
   };
   const keys = { openai: env.OPENAI_API_KEY?.trim(), openrouter: env.OPENROUTER_API_KEY?.trim(), tavily: env.TAVILY_API_KEY?.trim() };
   if (!keys.tavily && env.TAVILY_API_KEY_FILE) {
     try { keys.tavily = readFileSync(env.TAVILY_API_KEY_FILE, 'utf8').trim(); }
     catch { keys.tavily = ''; }
   }
+  const modelQuota = new Map();
+  const searchQuota = new Map();
+  let lastFallback = null;
+
+  function withQuotaFallback(primary, providers, alternate, otherwise, fallbackName, quotaUntil) {
+    let alternateRetryAt = 0;
+    const retryAt = (provider) => Math.max(quotaUntil.get(provider) ?? 0, modelQuota.get(provider) ?? 0);
+    return async (...args) => {
+      if (retryAt(primary) <= Date.now()) {
+        try { return await providers[primary](...args); }
+        catch (error) {
+          if (!(error instanceof ServiceLimitError) || error.kind !== 'credits') throw error;
+          quotaUntil.set(primary, error.retryAt);
+        }
+      }
+      if (providers[alternate] && Math.max(alternateRetryAt, retryAt(alternate)) <= Date.now()) {
+        try {
+          const result = await providers[alternate](...args);
+          lastFallback = { from: primary, to: alternate, at: Date.now() };
+          return result;
+        } catch (error) {
+          if (error instanceof ServiceLimitError && error.kind === 'credits') quotaUntil.set(alternate, error.retryAt);
+          else alternateRetryAt = error instanceof ServiceLimitError ? error.retryAt : Date.now() + 5 * 60000;
+        }
+      }
+      lastFallback = { from: primary, to: fallbackName, at: Date.now() };
+      return otherwise(...args);
+    };
+  }
 
   function build(values) {
-    const { replyMode, openaiModel, openrouterModel, fixedText, webSearch, searchByDefault } = values;
+    const { replyMode, openaiModel, openrouterModel, fixedText, webSearch, searchByDefault, quotaFallback } = values;
     if (!['openai', 'openrouter', 'mechanical'].includes(replyMode)) throw new HttpError(400, '답글 모드를 선택해 주세요.');
     if (!['auto', 'openai', 'tavily', 'none'].includes(webSearch)) throw new HttpError(400, '웹 검색 제공자를 선택해 주세요.');
     if (typeof fixedText !== 'string' || [...fixedText].length > 135) throw new HttpError(400, '고정 문구는 135자 이하여야 합니다.');
     if (typeof searchByDefault !== 'boolean') throw new HttpError(400, '웹 검색 기본값을 확인해 주세요.');
+    if (typeof quotaFallback !== 'boolean') throw new HttpError(400, '크레딧 소진 시 대체 설정을 확인해 주세요.');
     for (const [provider, model] of Object.entries({ openai: openaiModel, openrouter: openrouterModel })) {
       if (typeof model !== 'string' || !modelPatterns[provider].test(model) || model.includes('://')) {
         throw new HttpError(400, `${provider === 'openai' ? 'OpenAI' : 'OpenRouter'} 모델 이름을 확인해 주세요.`);
       }
     }
-    const model = replyMode === 'openrouter' ? openrouterModel : openaiModel;
     const provider = searchMode(values);
-    const agentDraft = replyMode === 'mechanical' ? null : draftOverride ?? (keys[replyMode]
-      ? createAgentDrafter({ key: keys[replyMode], model, provider: replyMode, python: env.LITELLM_PYTHON || undefined }) : null);
-    const draftBatch = replyMode === 'mechanical' ? async (prompts) => prompts.map(prompt => mechanicalReply(prompt, fixedText)) : agentDraft;
-    const search = agentDraft && {
+    const overrides = typeof draftOverride === 'function' ? { [replyMode]: draftOverride } : draftOverride;
+    const drafter = (name, model) => overrides?.[name] ?? (keys[name]
+      ? createAgentDrafter({ key: keys[name], model, provider: name, python: env.LITELLM_PYTHON || undefined }) : null);
+    const agents = replyMode === 'mechanical' ? {} : { openai: drafter('openai', openaiModel), openrouter: drafter('openrouter', openrouterModel) };
+    const agentDraft = agents[replyMode] ?? null;
+    const mechanical = async (prompts) => prompts.map(prompt => mechanicalReply(prompt, fixedText));
+    const noModel = async (prompts, _research, { assessResearch = false } = {}) => (await mechanical(prompts)).map(draft => ({
+      ...draft, sources: [], origin: 'mechanical', ...(assessResearch ? { needsResearch: false } : {}),
+    }));
+    let draftBatch = replyMode === 'mechanical' ? mechanical : agentDraft;
+    const searches = {
       openai: keys.openai && ((prompt) => researchReply(prompt, { key: keys.openai, model: openaiModel, fetcher })),
       tavily: keys.tavily && ((prompt) => tavilyResearchReply(prompt, { key: keys.tavily, fetcher })),
-    }[provider];
+    };
+    let search = agentDraft && searches[provider];
+    if (agentDraft && quotaFallback) {
+      draftBatch = withQuotaFallback(replyMode, agents, replyMode === 'openai' ? 'openrouter' : 'openai', noModel, 'mechanical', modelQuota);
+      if (search) search = withQuotaFallback(provider, searches, provider === 'openai' ? 'tavily' : 'openai', () => null, 'no-search', searchQuota);
+    }
     return { values, agentDraft, draftBatch, search, searchProvider: search ? provider : null };
   }
 
   let stored = store.loadReplySettings();
-  let current = build(stored ?? defaults);
+  let current = build({ ...defaults, ...stored });
   function save(body) {
     const reset = body.reset === true;
     if (Object.keys(body).some((key) => reset ? key !== 'reset' : !Object.hasOwn(defaults, key))) {
@@ -72,6 +114,7 @@ export function createReplySettings(env, store, fetcher, draftOverride) {
       ...current.values, saved: stored !== null,
       available: { openai: Boolean(keys.openai), openrouter: Boolean(keys.openrouter), tavily: Boolean(keys.tavily) },
       searchProvider: current.searchProvider,
+      lastFallback,
     };
   }
 

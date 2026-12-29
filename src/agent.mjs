@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { query } from '@anthropic-ai/claude-agent-sdk';
-import { HttpError } from './http.mjs';
+import { HttpError, ServiceLimitError } from './http.mjs';
 import { draftInstructions } from './replies.mjs';
 
 const bridgePath = fileURLToPath(new URL('../model_bridge/openai_messages.py', import.meta.url));
@@ -24,9 +24,14 @@ const researchAssessmentInstructions = `${batchInstructions}
 
 async function openBridge({ key, model, python, cwd, childEnv }) {
   const token = randomBytes(32).toString('base64url');
-  const child = spawn(python, ['-I', bridgePath], { cwd, env: childEnv, stdio: ['pipe', 'pipe', 'ignore'] });
+  const child = spawn(python, ['-I', bridgePath], { cwd, env: childEnv, stdio: ['pipe', 'pipe', 'pipe'] });
   const lines = createInterface({ input: child.stdout });
+  const diagnostics = createInterface({ input: child.stderr });
+  let quotaExhausted = false;
+  diagnostics.on('line', (line) => { if (line === 'YKW_OPENAI_QUOTA') quotaExhausted = true; });
   const close = () => {
+    diagnostics.close();
+    child.stderr.resume();
     child.stdin.end();
     if (child.exitCode === null && child.signalCode === null) child.kill();
   };
@@ -49,7 +54,7 @@ async function openBridge({ key, model, python, cwd, childEnv }) {
       });
       child.stdin.write(`${JSON.stringify({ apiKey: key, model, token })}\n`);
     });
-    return { url: `http://127.0.0.1:${port}`, token, close };
+    return { url: `http://127.0.0.1:${port}`, token, close, quotaExhausted: () => quotaExhausted };
   } catch (error) {
     close();
     throw error;
@@ -81,6 +86,7 @@ function parseDrafts(result, count, assessResearch) {
 
 export function createAgentDrafter({ key, model, provider = 'openai', python = defaultPython }, { agentQuery = query, startBridge = openBridge } = {}) {
   return async (prompts, research, { assessResearch = false } = {}) => {
+    const providerLabel = provider === 'openrouter' ? 'OpenRouter' : 'OpenAI';
     const cwd = await mkdtemp(join(tmpdir(), 'you-know-what-drafts-'));
     const childEnv = { HOME: cwd, PATH: process.env.PATH || '/usr/bin:/bin', LANG: 'en_US.UTF-8' };
     const abort = new AbortController();
@@ -109,8 +115,14 @@ export function createAgentDrafter({ key, model, provider = 'openai', python = d
         },
       });
       for await (const message of conversation) {
+        if (message.type === 'assistant' && message.error === 'billing_error') throw new ServiceLimitError(providerLabel, 'credits');
         if (message.type !== 'result') continue;
-        if (message.subtype !== 'success' || message.is_error) break;
+        if (message.subtype !== 'success' || message.is_error) {
+          if (provider === 'openrouter' && /\b402\b|insufficient credits|insufficient_quota/i.test(message.result ?? message.errors?.join(' ') ?? '')) {
+            throw new ServiceLimitError(providerLabel, 'credits');
+          }
+          break;
+        }
         try {
           return parseDrafts(message.result, prompts.length, assessResearch);
         } catch {
@@ -120,8 +132,8 @@ export function createAgentDrafter({ key, model, provider = 'openai', python = d
       throw new Error('Missing successful result');
     } catch (error) {
       if (error instanceof HttpError) throw error;
+      if (bridge?.quotaExhausted?.() || (provider === 'openrouter' && error?.status === 402)) throw new ServiceLimitError(providerLabel, 'credits');
       if (abort.signal.aborted) throw new HttpError(504, '초안 생성 시간이 초과되었습니다.');
-      const providerLabel = provider === 'openrouter' ? 'OpenRouter' : 'OpenAI';
       throw new HttpError(502, `초안을 만들지 못했습니다. ${providerLabel} API 키, 모델 접근 권한과 사용량을 확인해 주세요.`);
     } finally {
       clearTimeout(timer);

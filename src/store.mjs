@@ -30,6 +30,7 @@ export function openStore(path, encryptionKey) {
   if (!columns.has('public_sources')) db.exec('ALTER TABLE inbox ADD COLUMN public_sources TEXT');
   if (!columns.has('actor')) db.exec('ALTER TABLE inbox ADD COLUMN actor TEXT');
   if (!columns.has('event_at')) db.exec('ALTER TABLE inbox ADD COLUMN event_at INTEGER');
+  if (!columns.has('publish_error')) db.exec('ALTER TABLE inbox ADD COLUMN publish_error TEXT');
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS inbox_source_code ON inbox (source_code) WHERE source_code IS NOT NULL');
   const all = db.prepare(`SELECT * FROM inbox WHERE status != 'deleted'
     ORDER BY status = 'ready' DESC,
@@ -84,14 +85,18 @@ export function openStore(path, encryptionKey) {
       db.prepare("UPDATE inbox SET status='ignored' WHERE id=? AND status IN ('new','ready')").run(id);
     },
     forget(id) {
-      return db.prepare("UPDATE inbox SET status='deleted', prompt=NULL, draft=NULL, sources=NULL, posted=NULL, comment=NULL, source_code=NULL, public_sources=NULL, actor=NULL, event_at=NULL WHERE id=? AND status!='sending'").run(id).changes;
+      return db.prepare("UPDATE inbox SET status='deleted', prompt=NULL, draft=NULL, sources=NULL, posted=NULL, comment=NULL, source_code=NULL, public_sources=NULL, actor=NULL, event_at=NULL, publish_error=NULL WHERE id=? AND status!='sending'").run(id).changes;
     },
     claim(id, text, source = null) {
-      return db.prepare("UPDATE inbox SET status='sending', draft=?, source_code=?, public_sources=? WHERE id=? AND status='ready'")
+      return db.prepare("UPDATE inbox SET status='sending', draft=?, source_code=?, public_sources=?, publish_error=NULL WHERE id=? AND status='ready'")
         .run(text, source?.code ?? null, source ? JSON.stringify(source.links) : null, id).changes;
     },
     complete(id, posted) {
       db.prepare("UPDATE inbox SET status=?, posted=? WHERE id=? AND status='sending'").run(posted ? 'sent' : 'review', posted, id);
+    },
+    retainUnsent(id, text, reason) {
+      db.prepare("UPDATE inbox SET status='ready', draft=?, source_code=NULL, public_sources=NULL, publish_error=? WHERE id=? AND status='sending'")
+        .run(text, reason, id);
     },
     newSourceCode() {
       let code;

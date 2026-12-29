@@ -145,18 +145,23 @@ for (const basis of ['written-approval', 'developer-guidelines']) test(`automati
   fixtureStore.saveToken({ userId: '800', handle: 'fixture', access: 'fixture-access', expires: 86400000 });
   fixtureStore.saveCursor('800', { initialized: true, since: '810' });
   const replies = [];
+  let creditRestored = false;
+  let polls = 0;
   const { server } = buildApp(env, async (address, options) => {
     const url = new URL(address);
     if (options.method === 'POST') {
       assert.equal(url.pathname, '/2/tweets');
-      replies.push(JSON.parse(options.body));
+      const body = JSON.parse(options.body);
+      replies.push(body);
+      if (body.reply.in_reply_to_tweet_id === '817' && !creditRestored) return Response.json({ title: 'CreditsDepleted' }, { status: 402 });
       return Response.json({ data: { id: '901' } });
     }
     assert.equal(url.pathname, '/2/users/800/mentions');
+    polls++;
     const post = (id, author_id, text, at = 2000) => ({ id, author_id, text: `@fixture ${text}`, created_at: new Date(at).toISOString() });
     return Response.json({ data: [post('811','801','fresh'),post('812','801','old',500),post('813','802','url'),
-      post('814','803','private'),post('815','804','stop'),post('816','804','opted out')],
-      includes: { users: ['801','802','803','804'].map(id => ({ id, protected: id === '803' })) }, meta: { newest_id: '816' } });
+      post('814','803','private'),post('815','804','stop'),post('816','804','opted out'),post('817','805','needs credits')],
+      includes: { users: ['801','802','803','804','805'].map(id => ({ id, protected: id === '803' })) }, meta: { newest_id: '817' } });
   }, { draftBatch: async items => items.map(input => ({ text: input === 'url' ? 'See https://example.test' : 'A dry reply.', sources: [] })) });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -177,12 +182,18 @@ for (const basis of ['written-approval', 'developer-guidelines']) test(`automati
     const status = await (await request('/ops/status')).json();
     if (status.xAutomation.collection.last) break;
   }
-  assert.deepEqual(replies, [{ reply: { in_reply_to_tweet_id: '811' }, text: 'A dry reply.' }]);
+  assert.deepEqual(replies, ['811','817'].map(id => ({ reply: { in_reply_to_tweet_id: id }, text: 'A dry reply.' })));
   const { items } = await (await request('/ops/inbox')).json();
-  assert.deepEqual(Object.fromEntries(items.map(item => [item.target, item.status])), { '811': 'sent', '812': 'ready', '813': 'ready', '816': 'ready' });
+  assert.deepEqual(Object.fromEntries(items.map(item => [item.target, item.status])), { '811': 'sent', '812': 'ready', '813': 'ready', '816': 'ready', '817': 'ready' });
+  assert.equal(items.find(item => item.target === '817').publish_error, 'credits');
+  assert.equal((await (await request('/ops/status')).json()).socialLimits.x.write.kind, 'credits');
   t.mock.timers.tick(60000);
   await request('/ops/status');
-  assert.equal(replies.length, 1);
+  assert.equal(polls, 1);
+  assert.equal(replies.length, 2);
+  creditRestored = true;
+  assert.equal((await request('/ops/inbox/x:800:817/publish', { text: 'A dry reply.' })).status, 200);
+  assert.equal(replies.length, 3);
 });
 
 test('X and X DM keep independent schedules and settings after a restart', async (t) => {

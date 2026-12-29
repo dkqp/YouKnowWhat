@@ -31,7 +31,7 @@ export function createCollection({ minutes, limit, store, pollX, preparePrompt, 
       store.cleanup();
       try {
         for (let page = 0; page < 3; page++) {
-          const checked = await pollX();
+          const checked = await pollX({ manual });
           if (!checked) break;
           result.x += checked.count;
           result.baseline ||= checked.baseline;
@@ -48,7 +48,7 @@ export function createCollection({ minutes, limit, store, pollX, preparePrompt, 
         if (busyItems.has(item.id)) continue;
         busyItems.add(item.id);
         try {
-          const prompt = await preparePrompt(item);
+          const prompt = await preparePrompt(item, manual);
           if (prompt) batch.push({ id: item.id, prompt });
           else busyItems.delete(item.id);
         } catch (error) {

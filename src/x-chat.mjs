@@ -1,5 +1,5 @@
 import { createChat } from '@xdevplatform/chat-xdk-server';
-import { apiJson, externalId, HttpError } from './http.mjs';
+import { apiJson, externalId, HttpError, ServiceLimitError } from './http.mjs';
 
 const prefix = /^youknowwhat\s+테스트\s*:\s*/i;
 
@@ -85,7 +85,10 @@ export function xChatTest({ token, pin, botId, testerId }, fetcher, connect = cr
   function openChat() {
     if (!configured || !pin) throw new HttpError(503, 'X Chat 봇 토큰, 봇 PIN, 테스트 발신자 ID를 설정해 주세요.');
     // Keep one unlock attempt in this process so repeated requests cannot exhaust a PIN's guesses.
-    return session ??= unlock();
+    return session ??= unlock().catch((error) => {
+      if (error instanceof ServiceLimitError) session = null;
+      throw error;
+    });
   }
 
   return {
