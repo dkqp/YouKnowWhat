@@ -27,6 +27,7 @@ async function instagramOperator(t, config, externalFetch = null) {
       assert.equal(options.body.get('appsecret_proof'), proof);
       const comment = options.body.get('comment_id');
       sent.push({ comment, text: options.body.get('message') });
+      if (comment === '590') return Response.json({ error: { code: 4 } }, { status: 400 });
       return comment === '502' ? new Response(null, { status: 503 }) : Response.json({ id: '901' });
     }
     assert.equal(url.searchParams.get('appsecret_proof'), proof);
@@ -69,6 +70,21 @@ test('the authenticated Instagram test posts only the selected comment and ignor
   assert.deepEqual(results.map(r => r.status).sort(), [200, 409]);
   assert.deepEqual(sent, [{ comment: '501', text: '초안 테스트 질문' }]);
   assert.deepEqual((await inbox()).map(({ status, posted }) => [status, posted]).sort(), [['ready', null], ['sent', '901']]);
+});
+
+test('Instagram throttling keeps the original draft available for a retry', async (t) => {
+  const { request, notify, inbox, sent } = await instagramOperator(t, { IG_ALLOW_PUBLISH: 'true' });
+  await notify([{ media_id: '400', comment_id: '590' }]);
+  assert.equal((await request('/ops/inbox/ig:300:c:590/draft', {})).status, 200);
+  assert.equal((await request('/ops/inbox/ig:300:c:590/publish', { text: '검토한 답글' })).status, 503);
+  const [item] = await inbox();
+  assert.equal(item.status, 'ready');
+  assert.equal(item.draft, '검토한 답글');
+  assert.equal(item.publish_error, 'rate');
+  assert.equal(item.posted, null);
+  assert.equal(sent.length, 1);
+  const status = await (await request('/ops/status')).json();
+  assert.equal(status.socialLimits.instagram.write.kind, 'rate');
 });
 
 test('scheduled Instagram automation leaves old and caption drafts for review and does not repeat an uncertain send', async (t) => {

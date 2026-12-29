@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { HttpError, externalId, matches, readBody, readJson } from './http.mjs';
+import { HttpError, ServiceLimitError, externalId, matches, readBody, readJson } from './http.mjs';
 import { collectionSettings, createCollection } from './collection.mjs';
 import { instagram, xPlatform } from './platforms.mjs';
 import { renderPublicSources } from './public-sources.mjs';
@@ -80,6 +80,8 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
   const xMinutes = () => x.status() && xAutomation().mode !== 'manual' ? xAutomation().minutes : 0;
   const chatMinutes = () => chatReady && chatAutomation().mode !== 'manual' ? chatAutomation().minutes : 0;
   const timers = new Map();
+  const socialLimits = { instagram: {}, x: {}, xchat: {} };
+  const socialNames = { instagram: 'Instagram', x: 'X', xchat: 'X Chat' };
   const expectedAuth = password ? `Basic ${Buffer.from(`operator:${password}`).toString('base64')}` : null;
   const busyItems = new Set();
   let polling = false;
@@ -89,7 +91,7 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
   const collectionOptions = { limit: schedule.limit, store, busyItems, preparePrompt };
   const legacyPlatforms = () => [!savedAutomation && 'instagram', !savedX && 'x', !savedChat && 'xchat'].filter(Boolean);
   const collection = createCollection({ ...schedule, store, busyItems, preparePrompt, getDraftBatch: () => replies.current().draftBatch,
-    pollX: () => !savedX && x.status() ? pollX() : null,
+    pollX: (options) => !savedX && x.status() ? pollX(options) : null,
     pending: (now, limit) => store.pending(now, limit, legacyPlatforms()),
     publishDraft: instagramAutoAllowed ? (id) => !savedAutomation && publishCollectedInstagramDraft(id, autoPublishSince) : null,
   });
@@ -123,12 +125,30 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
     return [route, { mime, content: route === '/operator' ? content.replace('%%PUBLIC_SITE_HREF%%', () => publicSiteHref) : content }];
   }));
 
-  async function pollX() {
+  async function callSocial(platform, operation, run, manual) {
+    const limits = socialLimits[platform];
+    const previous = limits[operation];
+    if (!manual && previous?.retryAt > Date.now()) throw new ServiceLimitError(socialNames[platform], previous.kind, previous.retryAt);
+    try {
+      const value = await run();
+      if (limits[operation] === previous) delete limits[operation];
+      return value;
+    } catch (error) {
+      if (error instanceof ServiceLimitError) {
+        const limit = { kind: error.kind, retryAt: error.retryAt };
+        limits[operation] = limit;
+        if (error.kind === 'credits') limits[operation === 'read' ? 'write' : 'read'] = limit;
+      }
+      throw error;
+    }
+  }
+
+  async function pollX({ manual = false } = {}) {
     if (polling) throw new HttpError(409, '이미 X 멘션을 조회하고 있습니다.');
     polling = true;
     try {
       const cursor = store.readCursor(env.X_BOT_USER_ID ?? '') ?? {};
-      const page = await x.page(cursor);
+      const page = await callSocial('x', 'read', () => x.page(cursor), manual);
       const items = applyOptOuts(page.items);
       const newest = cursor.newest ?? (externalId(page.newest) ? page.newest : cursor.since);
       if (!cursor.initialized) {
@@ -160,8 +180,8 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
     return value.normalize('NFC').trim();
   }
 
-  async function preparePrompt(item) {
-    const prompt = item.prompt ?? (item.platform === 'instagram' ? await ig.read(item) : '');
+  async function preparePrompt(item, manual = false) {
+    const prompt = item.prompt ?? (item.platform === 'instagram' ? await callSocial('instagram', 'read', () => ig.read(item), manual) : '');
     if (!prompt) store.ignore(item.id);
     else if (item.prompt == null) store.rememberPrompt(item.id, prompt);
     return prompt;
@@ -170,7 +190,7 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
   async function draftReply(prompt, draftBatch, search) {
     const research = search ? await search(prompt) : null;
     const [draft] = await draftBatch([prompt], research?.text);
-    return research ? { ...draft, sources: research.sources } : draft;
+    return research && draft.origin !== 'mechanical' ? { ...draft, sources: research.sources } : draft;
   }
 
   async function draftWithOptionalResearch(prompts, draftBatch, search) {
@@ -207,7 +227,7 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
     if (pollingChat) throw new HttpError(409, '이미 테스트 DM을 가져오고 있습니다.');
     pollingChat = true;
     try {
-      const items = applyOptOuts(await xChat.readMessages());
+      const items = applyOptOuts(await callSocial('xchat', 'read', () => xChat.readMessages(), !automatic));
       const count = store.ingest(items);
       // Draft one message per operator request. A later call can pick up a saved DM.
       const next = replies.current().draftBatch && items.find(({ id }) => store.get(id)?.status === 'new' && !busyItems.has(id));
@@ -230,12 +250,8 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
     if ((!chatTest || automatic) && /@|[a-z][a-z\d+.-]*:\/\/|https?:|www\.|[\p{L}\p{N}-]+\.\p{L}{2,}/iu.test(text.normalize('NFKC'))) {
       throw new HttpError(400, '답글 본문에서 URL과 추가 계정 멘션을 제거해 주세요.');
     }
-    let send;
-    if (chatTest) send = await xChat.prepareReply(item, text);
-    else if (item.platform === 'x') send = await x.preparePublisher(item);
-    else {
-      if (!ig.ready || item.account !== env.IG_ACCOUNT_ID) throw new HttpError(409, 'Instagram 수신 계정과 게시 계정을 확인해 주세요.');
-      send = (value) => ig.publish(item, value);
+    if (item.platform === 'instagram' && (!ig.ready || item.account !== env.IG_ACCOUNT_ID)) {
+      throw new HttpError(409, 'Instagram 수신 계정과 게시 계정을 확인해 주세요.');
     }
     const links = item.platform === 'instagram' && includeSources ? publicSourceLinks(item.sources) : [];
     let source = null;
@@ -251,11 +267,22 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
     }
     if (!canSend()) throw new HttpError(409, '게시 허용 설정이 변경됐습니다.');
     if (!store.claim(item.id, message, source)) throw new HttpError(409, '이미 처리된 멘션입니다.');
+    let attempted = false;
     try {
-      const posted = await send(message);
+      const posted = await callSocial(item.platform, 'write', async () => {
+        const send = chatTest ? await xChat.prepareReply(item, text)
+          : item.platform === 'x' ? await x.preparePublisher(item) : (value) => ig.publish(item, value);
+        if (!canSend()) throw new HttpError(409, '게시 허용 설정이 변경됐습니다.');
+        attempted = true;
+        return await send(message);
+      }, !automatic);
       store.complete(item.id, posted);
       return { posted };
-    } catch {
+    } catch (error) {
+      if (!attempted || error instanceof ServiceLimitError) {
+        store.retainUnsent(item.id, text, error instanceof ServiceLimitError ? error.kind : null);
+        throw error;
+      }
       store.complete(item.id, null);
       throw new HttpError(502, chatTest
         ? 'DM 발송 결과를 확인하지 못했습니다. 중복 발송을 피하기 위해 X Chat의 테스트 대화에서 확인해 주세요.'
@@ -269,7 +296,7 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
     if (!canSend()) return false;
     const item = store.get(id);
     if (item?.platform !== 'instagram' || item.status !== 'ready' || !item.comment || item.received < since) return false;
-    await sendReply(item, item.draft, includeSources, canSend);
+    await sendReply(item, item.draft, includeSources, canSend, true);
     return true;
   }
 
@@ -297,7 +324,7 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
     busyItems.add(id);
     try {
       if (action === 'draft') {
-        const prompt = await preparePrompt(item);
+        const prompt = await preparePrompt(item, true);
         if (!prompt) return { ignored: true };
         const draft = await draftForOperator(prompt, item.platform === 'xchat' ? false : body.search);
         if (draft) store.saveDraft(id, prompt, draft);
@@ -399,7 +426,7 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
           xChat: { configured: xChat.configured, pinConfigured: xChat.pinConfigured, sendEnabled: sendChat(), sendAllowed: chatSendAllowed, autoApproved: chatAutoApproved,
             automation: { ...chatAutomation(), sendEnabled: sendChat(), running: pollingChat, last: lastChat } },
           model: agentDraft ? 'claude-agent-sdk' : null, replyMode: values.replyMode, search: Boolean(searchProvider),
-          searchProvider, collection: collection.status(),
+          searchProvider, collection: collection.status(), socialLimits,
         });
       }
       if (pathname === '/ops/reply-settings' && req.method === 'GET') return send(200, replies.view());
@@ -468,7 +495,7 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
           res.setHeader('Set-Cookie', `ykw_x_state=${state}; Path=/auth/x/callback; Max-Age=600; HttpOnly; SameSite=Lax${base.protocol === 'https:' ? '; Secure' : ''}`);
           return send(200, { url: authorizationUrl });
         }
-        if (pathname === '/ops/x/poll') return send(200, await pollX());
+        if (pathname === '/ops/x/poll') return send(200, await pollX({ manual: true }));
         if (pathname === '/ops/x/chat/poll') return send(200, await pollChat());
         if (pathname === '/ops/x/collection/run') {
           if (!x.status()) throw new HttpError(409, '공개 답글용 X 계정을 먼저 연결해 주세요.');

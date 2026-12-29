@@ -112,6 +112,10 @@
                 <textarea id="fixed-text" name="fixedText" rows="3" maxlength="135" aria-describedby="fixed-note"></textarea>
                 <small id="fixed-note">비워 두면 입력에 따라 미리 정한 답변을 사용합니다.</small>
               </label>
+              <div id="quota-fallback-fields">
+                <label class="check-label"><input type="checkbox" id="quota-fallback" name="quotaFallback"> 크레딧 소진 시 대체 모델과 고정 문구 사용</label>
+                <p id="quota-fallback-status" class="note"></p>
+              </div>
               <div id="web-search-fields">
                 <label class="setting-field" for="web-search">웹 검색 제공자
                   <select id="web-search" name="webSearch">
@@ -155,7 +159,7 @@
 
       <section class="console-card connection-panel" id="connection-instagram" role="tabpanel" aria-labelledby="connection-tab-instagram">
         <div class="card-head connection-head">
-          <div><h2>Instagram</h2><p id="ig-status">연결 확인 중</p></div>
+          <div><h2>Instagram</h2><p id="ig-status">연결 확인 중</p><p id="connection-limit-instagram" hidden></p></div>
           <div class="controls">
             <span class="state-pill" id="ig-auto-status">자동 게시 확인 중</span>
             <button type="button" id="run-ig-collection" disabled>지금 초안 만들기</button>
@@ -198,7 +202,7 @@
 
       <section class="console-card connection-panel" id="connection-x" role="tabpanel" aria-labelledby="connection-tab-x" hidden>
         <div class="card-head connection-head">
-          <div><h2>X</h2><p id="x-status">연결 확인 중</p></div>
+          <div><h2>X</h2><p id="x-status">연결 확인 중</p><p id="connection-limit-x" hidden></p></div>
           <div class="controls">
             <button id="connect-x" type="button" disabled>X 연결</button>
             <button id="poll-x" type="button" disabled>멘션 가져오기</button>
@@ -239,7 +243,7 @@
 
       <section class="console-card connection-panel" id="connection-xchat" role="tabpanel" aria-labelledby="connection-tab-xchat" hidden>
         <div class="card-head connection-head">
-          <div><h2>X DM</h2><p id="chat-status">연결 확인 중</p></div>
+          <div><h2>X DM</h2><p id="chat-status">연결 확인 중</p><p id="connection-limit-xchat" hidden></p></div>
           <button id="poll-x-chat" type="button" disabled>테스트 DM 가져오기</button>
         </div>
         <form class="card-body settings-form connection-form" id="xchat-automation-form">

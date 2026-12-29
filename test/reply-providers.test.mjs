@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createAgentDrafter } from '../src/agent.mjs';
+import { ServiceLimitError } from '../src/http.mjs';
 import { mechanicalReply } from '../src/replies.mjs';
 import { buildApp } from '../src/server.mjs';
 
@@ -168,5 +169,53 @@ test('preview applies the Instagram search rules even when the operator permits 
   assert.deepEqual((await request('/ops/preview', { text: ordinary, search: true })).draft, { text: '답글 예시', sources: [] });
   assert.equal((await request('/ops/preview', { text: improbable })).draft.sources.length, 1);
   assert.equal((await request('/ops/preview', { text: improbable, search: false })).draft.sources.length, 0);
+  assert.equal(searches, 1);
+});
+
+test('quota fallback uses the alternate model and search and then a source-free preset', async (t) => {
+  let openaiCalls = 0;
+  let routerCalls = 0;
+  let searches = 0;
+  let routerExhausted = false;
+  const request = await startApp(t, { OPENAI_API_KEY: 'fixture', TAVILY_API_KEY: 'fixture', REPLY_QUOTA_FALLBACK: 'true',
+    REPLY_FIXED_TEXT: '오늘은 가설만 접수할게요.' }, async (address) => {
+    assert.equal(address, 'https://api.tavily.com/search');
+    searches++;
+    return Response.json({ results: [{ url: 'https://example.test/reference', content: 'A verifiable detail.' }] });
+  }, { draftBatch: {
+    openai: async () => { openaiCalls++; throw new ServiceLimitError('OpenAI', 'credits'); },
+    openrouter: async ([prompt], research, { assessResearch = false } = {}) => {
+      routerCalls++;
+      if (routerExhausted) throw new ServiceLimitError('OpenRouter', 'credits');
+      if (assessResearch) return [{ text: prompt, sources: [], needsResearch: true }];
+      assert.match(research, /verifiable detail/);
+      return [{ text: 'OpenRouter 초안', sources: [] }];
+    },
+  } });
+  const command = { text: '코알라가 왜 술을 잘 마실까?', search: true };
+  const first = (await request('/ops/preview', command)).draft;
+  assert.equal(first.text, 'OpenRouter 초안');
+  assert.equal(first.sources.length, 1);
+  routerExhausted = true;
+  const second = (await request('/ops/preview', command)).draft;
+  assert.deepEqual(second, { text: '오늘은 가설만 접수할게요.', origin: 'mechanical', sources: [] });
+  assert.equal((await request('/ops/preview', command)).draft.text, second.text);
+  assert.deepEqual([openaiCalls, routerCalls, searches], [1, 3, 1]);
+  assert.equal((await request('/ops/reply-settings')).lastFallback.to, 'mechanical');
+});
+
+test('search quota can degrade to a draft without research or sources', async (t) => {
+  let searches = 0;
+  const request = await startApp(t, { OPENAI_API_KEY: 'fixture', REPLY_QUOTA_FALLBACK: 'true' }, async address => {
+    assert.equal(address, 'https://api.openai.com/v1/responses');
+    searches++;
+    return Response.json({ error: { code: 'insufficient_quota' } }, { status: 429 });
+  }, { draftBatch: async ([prompt], research, { assessResearch = false } = {}) => {
+    assert.equal(research, undefined);
+    return [{ text: `초안 ${prompt}`, sources: [], ...(assessResearch ? { needsResearch: true } : {}) }];
+  } });
+  assert.deepEqual((await request('/ops/preview', { text: '연구가 필요한 질문', search: false })).draft.sources, []);
+  const draft = (await request('/ops/preview', { text: '연구가 필요한 질문', search: true })).draft;
+  assert.deepEqual(draft, { text: '초안 연구가 필요한 질문', sources: [] });
   assert.equal(searches, 1);
 });

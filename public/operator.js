@@ -153,6 +153,13 @@ function renderInbox() {
       detail.className = 'entry-detail';
       article.append(detail);
     }
+    if (item.publish_error) {
+      const detail = textNode('p', item.publish_error === 'credits'
+        ? '게시가 보류됐습니다. API 크레딧을 확인한 뒤 다시 보낼 수 있습니다.'
+        : 'API 요청 제한으로 게시가 보류됐습니다. 제한이 풀리면 다시 보낼 수 있습니다.');
+      detail.className = 'entry-detail';
+      article.append(detail);
+    }
     const endpoint = `/ops/inbox/${item.id}`;
     const actions = document.createElement('div');
     actions.className = 'controls entry-actions';
@@ -426,6 +433,16 @@ async function refresh() {
   setConnectionState('instagram', settings.instagram, '설정 필요');
   setConnectionState('x', Boolean(settings.x.account), settings.x.configured ? '승인 대기' : '설정 필요');
   setConnectionState('xchat', connectedChat, '설정 필요');
+  for (const [platform, limits] of Object.entries(settings.socialLimits)) {
+    const note = get(`#connection-limit-${platform}`);
+    const operations = Object.entries(limits).map(([operation, limit]) => {
+      const type = operation === 'read' ? '읽기' : '게시';
+      const reason = limit.kind === 'credits' ? '크레딧 부족' : '요청 제한';
+      return `${type} ${reason} · ${receivedDate.format(limit.retryAt)} 이후 다음 예약 요청`;
+    });
+    note.textContent = [...new Set(operations)].join(' / ');
+    note.hidden = !operations.length;
+  }
   get('#ig-status').textContent = settings.instagram ? `@${settings.instagramHandle} · 멘션 수신 중` : '서버에서 계정을 연결해 주세요.';
   const igSchedule = settings.instagramAutomation.collection;
   const igMode = settings.instagramAuto.enabled ? '자동 게시' : igSchedule.minutes ? '자동 초안' : '수동 검토';
@@ -462,6 +479,7 @@ const replyForm = get('#reply-settings');
 const mode = get('#reply-mode');
 const webSearch = get('#web-search');
 const defaultSearch = get('#search-default');
+const quotaFallback = get('#quota-fallback');
 const reset = get('#reset-settings');
 
 const automationForm = get('#ig-automation-form');
@@ -585,7 +603,8 @@ function updateSettingsFields() {
   const selectedMode = mode.value;
   get('#openai-field').hidden = selectedMode !== 'openai';
   get('#openrouter-field').hidden = selectedMode !== 'openrouter';
-  get('#fixed-field').hidden = selectedMode !== 'mechanical';
+  get('#fixed-field').hidden = selectedMode !== 'mechanical' && !quotaFallback.checked;
+  get('#quota-fallback-fields').hidden = selectedMode === 'mechanical';
   get('#openai-model').disabled = selectedMode !== 'openai';
   get('#openrouter-model').disabled = selectedMode !== 'openrouter';
   get('#web-search-fields').hidden = selectedMode === 'mechanical';
@@ -602,6 +621,11 @@ function fillSettings() {
     replyForm.elements[field].value = replyConfig[field];
   }
   defaultSearch.checked = replyConfig.searchByDefault;
+  quotaFallback.checked = replyConfig.quotaFallback;
+  const fallback = replyConfig.lastFallback;
+  const names = { openai: 'OpenAI', openrouter: 'OpenRouter', tavily: 'Tavily', mechanical: '고정 문구', 'no-search': '검색 없이 초안' };
+  get('#quota-fallback-status').textContent = fallback
+    ? `${receivedDate.format(fallback.at)} · ${names[fallback.from]}에서 ${names[fallback.to]}로 전환` : '';
   get('#settings-fields').disabled = false;
   reset.disabled = !replyConfig.saved;
   get('#settings-origin').hidden = false;
@@ -622,6 +646,7 @@ replyForm.addEventListener('submit', (event) => {
   event.preventDefault();
   const values = Object.fromEntries(new FormData(replyForm));
   values.searchByDefault = defaultSearch.checked;
+  values.quotaFallback = quotaFallback.checked;
   void applySettings(values);
 });
 reset.addEventListener('click', () => void applySettings({ reset: true }));
