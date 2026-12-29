@@ -13,6 +13,9 @@ export function instagram(config, fetcher) {
   const ready = Boolean(externalId(config.accountId) && config.handle && config.token && config.secret && config.verifyToken);
   const base = `https://graph.facebook.com/${config.version}/${config.accountId}`;
   const headers = { Authorization: `Bearer ${config.token}` };
+  const appSecretProof = config.secret && config.token
+    ? createHmac('sha256', config.secret).update(config.token).digest('hex')
+    : null;
   return {
     ready,
     verify(params) {
@@ -51,6 +54,7 @@ export function instagram(config, fetcher) {
     async read(item) {
       if (!ready || item.account !== config.accountId) throw new HttpError(409, '수신 계정과 설정된 Instagram 계정이 일치해야 합니다.');
       const url = new URL(base);
+      url.searchParams.set('appsecret_proof', appSecretProof);
       const field = item.comment ? 'mentioned_comment' : 'mentioned_media';
       url.searchParams.set('fields', item.comment
         ? `mentioned_comment.comment_id(${item.comment}){text}`
@@ -63,6 +67,7 @@ export function instagram(config, fetcher) {
     async publish(item, text) {
       const body = new URLSearchParams({ media_id: item.target, message: text });
       if (item.comment) body.set('comment_id', item.comment);
+      if (appSecretProof) body.set('appsecret_proof', appSecretProof);
       const response = await apiJson(`${base}/mentions`, { method: 'POST', headers, body }, 'Instagram', fetcher);
       if (!externalId(response.id)) throw new HttpError(502, 'Instagram이 새 답글 ID를 반환하지 않았습니다.');
       return response.id;
