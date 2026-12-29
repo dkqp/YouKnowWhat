@@ -37,7 +37,7 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
   const x = xPlatform({ clientId: env.X_CLIENT_ID, clientSecret: env.X_CLIENT_SECRET,
     userId: env.X_BOT_USER_ID, origin: base.origin }, store, fetcher);
   const xChat = xChatTest({ token: env.X_CHAT_BOT_TOKEN?.trim(), pin: env.X_CHAT_BOT_PIN?.trim(),
-    botId: env.X_BOT_USER_ID, testerId: env.X_CHAT_TEST_USER_ID }, fetcher, options.connectChat);
+    botId: env.X_CHAT_BOT_USER_ID?.trim() || env.X_BOT_USER_ID, testerId: env.X_CHAT_TEST_USER_ID }, fetcher, options.connectChat);
   const publishDefaults = { instagram: env.IG_ALLOW_PUBLISH === 'true', x: env.X_ALLOW_PUBLISH === 'true' };
   const publishControls = {
     instagram: publishDefaults.instagram || env.IG_ALLOW_OPERATOR_PUBLISH === 'true',
@@ -262,7 +262,8 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
       }
       if (pathname === '/ops/status' && req.method === 'GET') {
         const { values, agentDraft, draftBatch, searchProvider } = replies.current();
-        return send(200, { x: { configured: x.configured, account: x.status() }, instagram: ig.ready, publish, publishControls,
+        return send(200, { x: { configured: x.configured, account: x.status(), accountIdConfigured: externalId(env.X_BOT_USER_ID) },
+          instagram: ig.ready, publish, publishControls,
           instagramAuto: { enabled: instagramAutoAllowed && publish.instagram && Boolean(draftBatch), testConfigured: Boolean(testComment) },
           xChat: { configured: xChat.configured, pinConfigured: xChat.pinConfigured, sendEnabled: sendChat },
           model: agentDraft ? 'claude-agent-sdk' : null, replyMode: values.replyMode, search: Boolean(searchProvider),

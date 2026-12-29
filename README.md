@@ -33,6 +33,8 @@ Run `npm start` and open `http://localhost:8788/operator`. The built-in examples
 
 Choose a regular X account to handle public mentions and replies. The operator screen authorizes that account through OAuth 2.0. A Chat bot created under an app in the Developer Console uses its own bot token. Its documented scopes omit `tweet.write`, which the public reply endpoint requires. [X Chat bots](https://docs.x.com/xchat/bots) · [Create a Post](https://docs.x.com/x-api/posts/create-post)
 
+Use `X_CHAT_BOT_USER_ID` for the app-issued Chat bot's numeric ID and `X_BOT_USER_ID` for the regular account's numeric ID. Older DM-only configurations still use `X_BOT_USER_ID` as the Chat bot ID when the Chat-specific setting is empty.
+
 In the X Developer Console, open **User authentication settings** for the app and use these values for a test on the same Mac as your browser.
 
 | Console field | Value |
