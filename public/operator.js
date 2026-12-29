@@ -241,12 +241,17 @@ function collectionSummary(result) {
 
 async function refresh() {
   settings = await api('/ops/status');
+  const modelProvider = settings.replyMode === 'openrouter' ? 'OpenRouter' : 'OpenAI API';
+  const replyStatus = settings.replyMode === 'mechanical' ? '미리 정한 답변' :
+    settings.model ? `Claude Agent SDK · ${modelProvider}` : `${modelProvider} 키 미설정 · 저장된 예시만 사용`;
+  const searchStatus = { openai: 'OpenAI', tavily: 'Tavily' }[settings.searchProvider] || '꺼짐';
   get('#connections').textContent = [
     `Instagram ${settings.instagram ? '환경값 설정됨' : '설정 전'}`,
     `Instagram 자동 게시 ${settings.instagramAuto.enabled ? '켜짐' : '꺼짐'}`,
     `X ${settings.x.account ? `@${settings.x.account} 연결됨` : '연결 전'}`,
     `게시 허용 ${['instagram', 'x'].filter((name) => settings.publish[name]).map((name) => name === 'x' ? 'X' : 'Instagram').join(', ') || '꺼짐'}`,
-    `답글 생성 ${settings.model ? 'Claude Agent SDK · OpenAI API' : '저장된 예시로 시연'}`,
+    `답글 ${replyStatus}`,
+    `웹 검색 ${searchStatus}`,
   ].join(' · ');
   connect.disabled = !settings.x.configured;
   poll.disabled = !settings.x.account;
