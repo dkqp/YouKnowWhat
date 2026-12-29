@@ -50,7 +50,7 @@ export function xChatTest({ token, pin, botId, testerId }, fetcher, connect = cr
     let cursor;
     const visited = new Set();
     do {
-      const params = new URLSearchParams({ max_results: '20', 'chat_message_event.fields': 'encoded_event,sender_id,conversation_id,id' });
+      const params = new URLSearchParams({ max_results: '20', 'chat_message_event.fields': 'encoded_event,sender_id,conversation_id,id,created_at' });
       if (cursor) params.set('pagination_token', cursor);
       const page = await read(`/2/chat/conversations/${testerId}/events?${params}`);
       const candidates = (page.data ?? []).filter((event) => event.sender_id === testerId && externalId(event.id) &&
@@ -63,19 +63,20 @@ export function xChatTest({ token, pin, botId, testerId }, fetcher, connect = cr
       }
       if (!candidates.length) return [];
       // The SDK's signed message ID can be a UUID. Store the matching REST event ID.
-      const eventIds = new Map(candidates.map(({ encoded_event, id }) => [encoded_event, id]));
+      const eventIds = new Map(candidates.map((candidate) => [candidate.encoded_event, candidate]));
       const keyEvents = page.meta?.conversation_key_events ?? [];
       const result = await chat.decryptEventsAsync({ events: [...keyEvents, ...eventIds.keys()] });
       if (!result.events.some(({ originalB64 }) => eventIds.has(originalB64)) && Object.keys(result.errors).length) {
         throw new HttpError(502, '테스트 대화의 X Chat 메시지를 검증하거나 읽지 못했습니다.');
       }
       return result.events.flatMap(({ event, originalB64 }) => {
-        const id = eventIds.get(originalB64);
-        if (!id || event.type !== 'message' || event.senderId !== testerId) return [];
+        const candidate = eventIds.get(originalB64);
+        if (!candidate || event.type !== 'message' || event.senderId !== testerId) return [];
+        const { id, created_at } = candidate;
         const text = event.content?.text?.trim() ?? '';
         if (!prefix.test(text)) return [];
         const prompt = text.replace(prefix, '').trim().slice(0, 800);
-        return prompt ? [{ id, prompt, originalB64, conversationId: event.conversationId, keyEvents }] : [];
+        return prompt ? [{ id, prompt, eventAt: Date.parse(created_at) || null, originalB64, conversationId: event.conversationId, keyEvents }] : [];
       });
     } while (targetId && cursor);
     return [];
@@ -91,7 +92,8 @@ export function xChatTest({ token, pin, botId, testerId }, fetcher, connect = cr
     configured, pinConfigured: Boolean(pin),
     async readMessages() {
       const verified = await messages(await openChat());
-      return verified.map(({ id, prompt }) => ({ id: `xchat:${botId}:${id}`, platform: 'xchat', account: botId, target: id, prompt }));
+      return verified.map(({ id, prompt, eventAt }) => ({ id: `xchat:${botId}:${id}`, platform: 'xchat', account: botId,
+        target: id, prompt, eventAt, actor: testerId }));
     },
     async prepareReply(item, text) {
       if (item.account !== botId || !externalId(item.target)) throw new HttpError(403, '테스트 DM의 봇 계정이 설정과 일치하지 않습니다.');
