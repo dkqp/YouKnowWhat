@@ -58,6 +58,8 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
   const chatSendDefault = env.X_CHAT_ALLOW_SEND === 'true';
   const chatSendAllowed = chatReady && (chatSendDefault || env.X_CHAT_ALLOW_OPERATOR_SEND === 'true');
   const xAutoApproved = env.X_AUTO_REPLY_APPROVED === 'true';
+  const xAutoBasis = xAutoApproved ? 'written-approval'
+    : env.X_AUTO_REPLY_POLICY === 'developer-guidelines' ? 'developer-guidelines' : null;
   const chatAutoApproved = env.X_CHAT_AUTO_REPLY_APPROVED === 'true';
   const replies = createReplySettings(env, store, fetcher, options.draftBatch);
   const testComment = env.IG_AUTO_PUBLISH_TEST_COMMENT_ID?.trim();
@@ -72,7 +74,7 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
   const xAutomation = () => savedX ?? { mode: schedule.minutes ? 'draft' : 'manual', minutes: schedule.minutes || 15, search: false };
   const chatAutomation = () => savedChat ?? { mode: 'manual', minutes: 15, sendEnabled: chatSendDefault };
   const sendChat = () => chatSendAllowed && chatAutomation().sendEnabled;
-  const canAutoX = () => xAutoApproved && publish.x && Boolean(x.status());
+  const canAutoX = () => Boolean(xAutoBasis && publish.x && x.status());
   const canAutoChat = () => chatAutoApproved && sendChat();
   const instagramMinutes = () => ig.ready && automation().mode !== 'manual' ? automation().minutes : 0;
   const xMinutes = () => x.status() && xAutomation().mode !== 'manual' ? xAutomation().minutes : 0;
@@ -392,7 +394,7 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
           instagram: ig.ready, instagramHandle: ig.ready ? env.IG_HANDLE : null, publish, publishControls,
           instagramAuto: { enabled: Boolean(autoPublish && publish.instagram && draftBatch), testConfigured: Boolean(testComment) },
           instagramAutomation: { ...igAutomation, collection: instagramCollection.status() },
-          xAutomation: { ...xAutomation(), autoApproved: xAutoApproved, autoAllowed: canAutoX(),
+          xAutomation: { ...xAutomation(), autoApproved: xAutoApproved, autoBasis: xAutoBasis, autoAllowed: canAutoX(),
             collection: savedX ? xCollection.status() : { ...collection.status(), minutes: xMinutes() } },
           xChat: { configured: xChat.configured, pinConfigured: xChat.pinConfigured, sendEnabled: sendChat(), sendAllowed: chatSendAllowed, autoApproved: chatAutoApproved,
             automation: { ...chatAutomation(), sendEnabled: sendChat(), running: pollingChat, last: lastChat } },
@@ -431,7 +433,7 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
           if (pathname === '/ops/x-automation') {
             if (typeof search !== 'boolean') throw new HttpError(400, 'X 웹 검색 설정을 확인해 주세요.');
             if (!x.configured) throw new HttpError(409, '서버에서 공개 답글용 X 계정을 설정해 주세요.');
-            if (mode === 'publish' && !canAutoX()) throw new HttpError(409, 'X 자동 답글 승인, 계정 연결, 공개 게시 허용을 확인해 주세요.');
+            if (mode === 'publish' && !canAutoX()) throw new HttpError(409, 'X 자동 답글 서버 설정, 계정 연결, 공개 게시 허용을 확인해 주세요.');
             if (mode !== 'manual' && search && !replies.current().search) throw new HttpError(409, '답글 설정에서 웹 검색 제공자를 선택해 주세요.');
             const next = { mode, minutes, search };
             if (mode === 'publish') next.activatedAt = savedX?.activatedAt ?? (Date.now() + 1);

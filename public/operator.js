@@ -527,7 +527,7 @@ automationForm.addEventListener('submit', async (event) => {
 const connectionForms = [
   { id: 'x', name: 'X', route: '/ops/x-automation', option: 'search', current: () => settings.xAutomation,
     ready: () => settings.x.configured, available: () => settings.search, autoAllowed: () => settings.xAutomation.autoAllowed,
-    note: () => !settings.xAutomation.autoApproved ? '자동 공개 답글을 사용하려면 X의 사전 서면 승인이 필요합니다.' :
+    note: () => !settings.xAutomation.autoBasis ? '서버에서 X 자동 공개 답글을 허용해 주세요.' :
       settings.xAutomation.autoAllowed ? '자동 공개 답글은 새 공개 멘션에만 게시합니다.' : 'X 계정을 연결하고 공개 게시를 허용해 주세요.',
     recent: (value) => value.collection.running ? '수집 중…' : value.collection.last && collectionSummary(value.collection.last) },
   { id: 'xchat', name: 'X DM', route: '/ops/x-chat-automation', option: 'sendEnabled', current: () => settings.xChat.automation,
