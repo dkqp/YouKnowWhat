@@ -132,14 +132,15 @@ for (const mode of ['off', 'manual', 'automatic']) test(`X Chat keeps the test c
   assert.equal(after.items[0].posted, allowSend ? '712' : null);
 });
 
-test('automatic X replies require approval, a fresh public mention and a link-free draft', async (t) => {
+for (const basis of ['written-approval', 'developer-guidelines']) test(`automatic X replies using ${basis} only send a fresh public mention a link-free reply`, async (t) => {
   const folder = await mkdtemp(join(tmpdir(), 'ykw-x-auto-'));
   t.after(() => rm(folder, { recursive: true, force: true }));
   t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 1000 });
   const env = { DB_PATH: join(folder, 'operator.sqlite'), PUBLIC_ORIGIN: 'https://bot.example.test',
     CONTACT_EMAIL: 'operator@example.test', OPERATOR_PASSWORD: 'mock-password-long',
     TOKEN_ENCRYPTION_KEY: randomBytes(32).toString('base64url'), X_CLIENT_ID: 'fixture', X_CLIENT_SECRET: 'fixture',
-    X_BOT_USER_ID: '800', X_ALLOW_PUBLISH: 'true', X_AUTO_REPLY_APPROVED: 'true' };
+    X_BOT_USER_ID: '800', X_ALLOW_OPERATOR_PUBLISH: 'true',
+    X_AUTO_REPLY_APPROVED: String(basis === 'written-approval'), X_AUTO_REPLY_POLICY: basis === 'developer-guidelines' ? basis : '' };
   const fixtureStore = openStore(env.DB_PATH, env.TOKEN_ENCRYPTION_KEY);
   fixtureStore.saveToken({ userId: '800', handle: 'fixture', access: 'fixture-access', expires: 86400000 });
   fixtureStore.saveCursor('800', { initialized: true, since: '810' });
@@ -163,7 +164,14 @@ test('automatic X replies require approval, a fresh public mention and a link-fr
   const headers = { Authorization: `Basic ${Buffer.from(`operator:${env.OPERATOR_PASSWORD}`).toString('base64')}`, 'Content-Type': 'application/json' };
   const request = (path, body) => fetch(`http://127.0.0.1:${server.address().port}${path}`, { headers,
     ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}) });
-  assert.equal((await request('/ops/x-automation', { mode: 'publish', minutes: 1, search: false })).status, 200);
+  const publish = { mode: 'publish', minutes: 1, search: false };
+  assert.equal((await request('/ops/x-automation', publish)).status, 409);
+  assert.equal((await request('/ops/publishing', { platform: 'x', enabled: true })).status, 200);
+  const status = await (await request('/ops/status')).json();
+  assert.equal(status.xAutomation.autoBasis, basis);
+  assert.equal(status.xAutomation.autoApproved, basis === 'written-approval');
+  assert.equal(status.xChat.autoApproved, false);
+  assert.equal((await request('/ops/x-automation', publish)).status, 200);
   t.mock.timers.tick(60000);
   for (let attempt = 0; attempt < 30; attempt++) {
     const status = await (await request('/ops/status')).json();
