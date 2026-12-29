@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { createAgentDrafter } from './agent.mjs';
 import { HttpError, ServiceLimitError } from './http.mjs';
+import { createReplyBudget, ReplyBudgetError } from './reply-budget.mjs';
 import { mechanicalReply, researchReply, tavilyResearchReply } from './replies.mjs';
 
 const modelPatterns = {
@@ -23,6 +24,8 @@ export function createReplySettings(env, store, fetcher, draftOverride) {
     webSearch: env.WEB_SEARCH_PROVIDER?.trim() || 'auto',
     searchByDefault: false,
     quotaFallback: env.REPLY_QUOTA_FALLBACK === 'true',
+    openaiMonthlyUsd: 10,
+    openrouterMonthlyUsd: 10,
   };
   const keys = { openai: env.OPENAI_API_KEY?.trim(), openrouter: env.OPENROUTER_API_KEY?.trim(), tavily: env.TAVILY_API_KEY?.trim() };
   if (!keys.tavily && env.TAVILY_API_KEY_FILE) {
@@ -32,29 +35,34 @@ export function createReplySettings(env, store, fetcher, draftOverride) {
   const modelQuota = new Map();
   const searchQuota = new Map();
   let lastFallback = null;
+  const budget = createReplyBudget(store, provider => (current?.values ?? defaults)[`${provider}MonthlyUsd`]);
 
   function withQuotaFallback(primary, providers, alternate, otherwise, fallbackName, quotaUntil) {
     let alternateRetryAt = 0;
     const retryAt = (provider) => Math.max(quotaUntil.get(provider) ?? 0, modelQuota.get(provider) ?? 0);
     return async (...args) => {
+      let cause = 'provider-limit';
       if (retryAt(primary) <= Date.now()) {
         try { return await providers[primary](...args); }
         catch (error) {
           if (!(error instanceof ServiceLimitError) || error.kind !== 'credits') throw error;
-          quotaUntil.set(primary, error.retryAt);
+          if (error instanceof ReplyBudgetError) cause = 'app-budget';
+          else quotaUntil.set(primary, error.retryAt);
         }
       }
       if (providers[alternate] && Math.max(alternateRetryAt, retryAt(alternate)) <= Date.now()) {
         try {
           const result = await providers[alternate](...args);
-          lastFallback = { from: primary, to: alternate, at: Date.now() };
+          lastFallback = { from: primary, to: alternate, cause, at: Date.now() };
           return result;
         } catch (error) {
-          if (error instanceof ServiceLimitError && error.kind === 'credits') quotaUntil.set(alternate, error.retryAt);
-          else alternateRetryAt = error instanceof ServiceLimitError ? error.retryAt : Date.now() + 5 * 60000;
+          if (!(error instanceof ReplyBudgetError)) {
+            if (error instanceof ServiceLimitError && error.kind === 'credits') quotaUntil.set(alternate, error.retryAt);
+            else alternateRetryAt = error instanceof ServiceLimitError ? error.retryAt : Date.now() + 5 * 60000;
+          }
         }
       }
-      lastFallback = { from: primary, to: fallbackName, at: Date.now() };
+      lastFallback = { from: primary, to: fallbackName, cause, at: Date.now() };
       return otherwise(...args);
     };
   }
@@ -66,6 +74,11 @@ export function createReplySettings(env, store, fetcher, draftOverride) {
     if (typeof fixedText !== 'string' || [...fixedText].length > 135) throw new HttpError(400, '고정 문구는 135자 이하여야 합니다.');
     if (typeof searchByDefault !== 'boolean') throw new HttpError(400, '웹 검색 기본값을 확인해 주세요.');
     if (typeof quotaFallback !== 'boolean') throw new HttpError(400, '크레딧 소진 시 대체 설정을 확인해 주세요.');
+    for (const amount of [values.openaiMonthlyUsd, values.openrouterMonthlyUsd]) {
+      if (typeof amount !== 'number' || !/^\d+(?:\.\d{1,2})?$/.test(String(amount)) || amount > 100000) {
+        throw new HttpError(400, '월 한도는 0~100,000달러 범위에서 소수점 둘째 자리까지 입력해 주세요.');
+      }
+    }
     for (const [provider, model] of Object.entries({ openai: openaiModel, openrouter: openrouterModel })) {
       if (typeof model !== 'string' || !modelPatterns[provider].test(model) || model.includes('://')) {
         throw new HttpError(400, `${provider === 'openai' ? 'OpenAI' : 'OpenRouter'} 모델 이름을 확인해 주세요.`);
@@ -73,8 +86,12 @@ export function createReplySettings(env, store, fetcher, draftOverride) {
     }
     const provider = searchMode(values);
     const overrides = typeof draftOverride === 'function' ? { [replyMode]: draftOverride } : draftOverride;
-    const drafter = (name, model) => overrides?.[name] ?? (keys[name]
-      ? createAgentDrafter({ key: keys[name], model, provider: name, python: env.LITELLM_PYTHON || undefined }) : null);
+    const drafter = (name, model) => {
+      if (overrides?.[name]) return (...args) => { budget.check(name); return overrides[name](...args); };
+      return keys[name]
+        ? createAgentDrafter({ key: keys[name], model, provider: name, python: env.LITELLM_PYTHON || undefined, budget, fetcher })
+        : null;
+    };
     const agents = replyMode === 'mechanical' ? {} : { openai: drafter('openai', openaiModel), openrouter: drafter('openrouter', openrouterModel) };
     const agentDraft = agents[replyMode] ?? null;
     const mechanical = async (prompts) => prompts.map(prompt => mechanicalReply(prompt, fixedText));
@@ -83,7 +100,7 @@ export function createReplySettings(env, store, fetcher, draftOverride) {
     }));
     let draftBatch = replyMode === 'mechanical' ? mechanical : agentDraft;
     const searches = {
-      openai: keys.openai && ((prompt) => researchReply(prompt, { key: keys.openai, model: openaiModel, fetcher })),
+      openai: keys.openai && ((prompt) => researchReply(prompt, { key: keys.openai, model: openaiModel, fetcher, budget })),
       tavily: keys.tavily && ((prompt) => tavilyResearchReply(prompt, { key: keys.tavily, fetcher })),
     };
     let search = agentDraft && searches[provider];
@@ -115,6 +132,7 @@ export function createReplySettings(env, store, fetcher, draftOverride) {
       available: { openai: Boolean(keys.openai), openrouter: Boolean(keys.openrouter), tavily: Boolean(keys.tavily) },
       searchProvider: current.searchProvider,
       lastFallback,
+      monthlySpend: budget.view(),
     };
   }
 

@@ -7,6 +7,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { HttpError, ServiceLimitError } from './http.mjs';
+import { startModelMeter } from './model-meter.mjs';
 import { draftInstructions } from './replies.mjs';
 
 const bridgePath = fileURLToPath(new URL('../model_bridge/openai_messages.py', import.meta.url));
@@ -84,19 +85,23 @@ function parseDrafts(result, count, assessResearch) {
   return Array.from({ length: count }, (_, number) => drafts.get(number));
 }
 
-export function createAgentDrafter({ key, model, provider = 'openai', python = defaultPython }, { agentQuery = query, startBridge = openBridge } = {}) {
+export function createAgentDrafter({ key, model, provider = 'openai', python = defaultPython, budget, fetcher }, { agentQuery = query, startBridge = openBridge } = {}) {
   return async (prompts, research, { assessResearch = false } = {}) => {
+    budget?.check(provider);
     const providerLabel = provider === 'openrouter' ? 'OpenRouter' : 'OpenAI';
     const cwd = await mkdtemp(join(tmpdir(), 'you-know-what-drafts-'));
     const childEnv = { HOME: cwd, PATH: process.env.PATH || '/usr/bin:/bin', LANG: 'en_US.UTF-8' };
     const abort = new AbortController();
     let bridge;
+    let meter;
     let timer;
     let conversation;
     try {
       if (provider === 'openai') bridge = await startBridge({ key, model, python, cwd, childEnv });
-      const gateway = bridge ?? { url: 'https://openrouter.ai/api', token: key };
+      const upstream = bridge ?? { url: 'https://openrouter.ai/api', token: key };
       timer = setTimeout(() => abort.abort(), 90000);
+      if (budget) meter = await startModelMeter({ upstream, provider, budget, model, signal: abort.signal, fetcher });
+      const gateway = meter ?? upstream;
       const sdkEnv = {
         ...childEnv, CLAUDE_CONFIG_DIR: join(cwd, '.claude'),
         ANTHROPIC_BASE_URL: gateway.url, ANTHROPIC_AUTH_TOKEN: gateway.token, ANTHROPIC_API_KEY: '',
@@ -131,13 +136,16 @@ export function createAgentDrafter({ key, model, provider = 'openai', python = d
       }
       throw new Error('Missing successful result');
     } catch (error) {
-      if (error instanceof HttpError) throw error;
+      if (meter?.limitError()) throw meter.limitError();
       if (bridge?.quotaExhausted?.() || (provider === 'openrouter' && error?.status === 402)) throw new ServiceLimitError(providerLabel, 'credits');
+      if (error instanceof HttpError) throw error;
       if (abort.signal.aborted) throw new HttpError(504, '초안 생성 시간이 초과되었습니다.');
       throw new HttpError(502, `초안을 만들지 못했습니다. ${providerLabel} API 키, 모델 접근 권한과 사용량을 확인해 주세요.`);
     } finally {
       clearTimeout(timer);
       conversation?.close();
+      abort.abort();
+      meter?.close();
       bridge?.close();
       await rm(cwd, { recursive: true, force: true });
     }

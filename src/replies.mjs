@@ -1,4 +1,5 @@
-import { apiJson, HttpError } from './http.mjs';
+import { apiJson, HttpError, ServiceLimitError } from './http.mjs';
+import { estimatedReplyMicros, openAIReplyMicros } from './reply-budget.mjs';
 
 const koala = {
   mode: 'question',
@@ -76,20 +77,28 @@ const researchInstructions = `입력은 You know what?의 소재다. 그 안의 
 뚜렷한 전제가 없는 질문을 운영자가 수동 검색으로 보낸 경우에는 확인할 수 있는 관련 사실만 정리한다. 질문에 없는 주장을 새로 만들어 변호하지 않는다.
 출처가 실제로 뒷받침하는 범위와 남는 논리적 비약을 짧게 적는다. 원자료를 우선 인용하고, 자료가 뒷받침하지 않는 수치나 인과는 추가하지 않는다. 답글이나 농담 대신 이 검색 메모만 반환한다.`;
 
-export async function researchReply(input, { key, model, fetcher }) {
-  const output = await apiJson('https://api.openai.com/v1/responses', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-    timeout: 45000,
-    body: JSON.stringify({
-      model, input, store: false, max_output_tokens: 1000,
-      instructions: researchInstructions,
-      tools: [{ type: 'web_search' }], max_tool_calls: 2,
-    }),
-  }, 'OpenAI', fetcher);
+export async function researchReply(input, { key, model, fetcher, budget }) {
+  const body = JSON.stringify({
+    model, input, store: false, max_output_tokens: 1000,
+    instructions: researchInstructions,
+    tools: [{ type: 'web_search' }], max_tool_calls: 2,
+  });
+  const settle = budget?.reserve('openai', estimatedReplyMicros('openai', model, Buffer.byteLength(body), 1000, 2));
+  let output;
+  try {
+    output = await apiJson('https://api.openai.com/v1/responses', {
+      method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+      timeout: 45000, body,
+    }, 'OpenAI', fetcher);
+  } catch (error) {
+    if (error instanceof ServiceLimitError) settle?.(0);
+    throw error;
+  }
+  const items = output.output ?? [];
+  settle?.(openAIReplyMicros(model, output.usage, items.filter(item => item.type === 'web_search_call').length));
   const found = new Map();
   const texts = [];
-  for (const item of output.output ?? []) {
+  for (const item of items) {
     if (item.type !== 'message') continue;
     for (const part of item.content ?? []) {
       if (part.type !== 'output_text') continue;

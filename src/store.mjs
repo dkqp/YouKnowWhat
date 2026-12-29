@@ -20,6 +20,10 @@ export function openStore(path, encryptionKey) {
       status TEXT NOT NULL DEFAULT 'new', received INTEGER NOT NULL
     );
     CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS reply_spend (
+      period TEXT NOT NULL, provider TEXT NOT NULL, micros INTEGER NOT NULL CHECK (micros >= 0),
+      PRIMARY KEY (period, provider)
+    );
     UPDATE inbox SET status = 'review' WHERE status = 'sending';
   `);
   const columns = new Set(db.prepare('PRAGMA table_info(inbox)').all().map(({ name }) => name));
@@ -47,6 +51,13 @@ export function openStore(path, encryptionKey) {
   const getValue = db.prepare('SELECT value FROM settings WHERE key = ?');
   const setValue = db.prepare('INSERT INTO settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value');
   const deleteValue = db.prepare('DELETE FROM settings WHERE key = ?');
+  const replySpend = db.prepare('SELECT micros FROM reply_spend WHERE period = ? AND provider = ?');
+  const reserveReplySpend = db.prepare(`
+    INSERT INTO reply_spend (period, provider, micros) VALUES (?,?,?)
+    ON CONFLICT (period, provider) DO UPDATE SET micros = micros + excluded.micros
+    WHERE micros + excluded.micros <= ?
+  `);
+  const adjustReplySpend = db.prepare('UPDATE reply_spend SET micros = micros + ? WHERE period = ? AND provider = ?');
 
   function ingest(items) {
     db.exec('BEGIN');
@@ -120,6 +131,9 @@ export function openStore(path, encryptionKey) {
     saveCursor(account, value) {
       setValue.run(`x-cursor:${account}`, JSON.stringify(value));
     },
+    replySpend: (period, provider) => replySpend.get(period, provider)?.micros ?? 0,
+    reserveReplySpend: (period, provider, estimate, limit) => reserveReplySpend.run(period, provider, estimate, limit).changes === 1,
+    adjustReplySpend: (period, provider, delta) => adjustReplySpend.run(delta, period, provider),
     loadReplySettings() {
       const stored = getValue.get('reply-settings');
       return stored ? JSON.parse(stored.value) : null;
