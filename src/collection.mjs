@@ -17,8 +17,8 @@ export function createCollection({ minutes, limit, store, pollX, preparePrompt, 
     return error instanceof HttpError ? error.message : fallback;
   }
 
-  async function collect() {
-    if (!getMinutes()) throw new HttpError(409, '예약 수집을 설정해 주세요.');
+  async function collect({ manual = false } = {}) {
+    if (!manual && !getMinutes()) throw new HttpError(409, '예약 수집을 설정해 주세요.');
     if (running) throw new HttpError(409, '이미 멘션을 수집하고 있습니다.');
     const draftBatch = getDraftBatch();
     running = true;
@@ -69,7 +69,7 @@ export function createCollection({ minutes, limit, store, pollX, preparePrompt, 
         }
       }
       result.drafts = saved.length;
-      for (const id of publishDraft ? saved : []) {
+      for (const id of publishDraft && !manual ? saved : []) {
         try {
           if (await publishDraft(id)) result.instagramPublished++;
         } catch (error) {

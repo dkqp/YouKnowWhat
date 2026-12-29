@@ -13,8 +13,10 @@ let inboxItems = [];
 let savingPublishing = false;
 
 const views = { inbox: '검토함', preview: '미리보기', settings: '답글 설정', accounts: '계정 및 수집' };
+const connectionTabs = [...document.querySelectorAll('[data-connection]')];
+let activeConnection = 'instagram';
 function showView() {
-  const requested = window.location.hash.slice(1);
+  const [requested, connection] = window.location.hash.slice(1).split('/');
   const active = Object.hasOwn(views, requested) ? requested : 'inbox';
   get('#view-title').textContent = views[active];
   for (const panel of document.querySelectorAll('[data-panel]')) panel.hidden = panel.dataset.panel !== active;
@@ -22,9 +24,28 @@ function showView() {
     if (link.dataset.view === active) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   }
+  if (active !== 'accounts') return;
+  if (connectionTabs.some(tab => tab.dataset.connection === connection)) activeConnection = connection;
+  for (const tab of connectionTabs) {
+    const selected = tab.dataset.connection === activeConnection;
+    tab.setAttribute('aria-selected', String(selected));
+    tab.tabIndex = selected ? 0 : -1;
+    get(`#${tab.getAttribute('aria-controls')}`).hidden = !selected;
+  }
 }
 showView();
 window.addEventListener('hashchange', showView);
+for (const [index, tab] of connectionTabs.entries()) {
+  tab.addEventListener('click', () => { window.location.hash = `accounts/${tab.dataset.connection}`; });
+  tab.addEventListener('keydown', (event) => {
+    const count = connectionTabs.length;
+    const next = { ArrowLeft: (index + count - 1) % count, ArrowRight: (index + 1) % count, Home: 0, End: count - 1 }[event.key];
+    if (!Number.isInteger(next)) return;
+    event.preventDefault();
+    connectionTabs[next].click();
+    connectionTabs[next].focus();
+  });
+}
 
 async function api(path, body) {
   const options = body === undefined ? {} : {
@@ -314,14 +335,20 @@ reload.addEventListener('click', () => act(reload, refresh));
 const pollChat = get('#poll-x-chat');
 pollChat.addEventListener('click', () => act(pollChat, async () => {
   const { count, drafts } = await api('/ops/x/chat/poll', {});
-  await loadInbox();
+  await refresh();
   return `테스트 DM ${count}건을 추가하고 초안 ${drafts}건을 만들었습니다.`;
 }));
-const runCollection = get('#run-collection');
-runCollection.addEventListener('click', () => act(runCollection, async () => {
-  const result = await api('/ops/collection/run', {});
+const runX = get('#run-x-collection');
+runX.addEventListener('click', () => act(runX, async () => {
+  const result = await api('/ops/x/collection/run', {});
   await refresh();
   return collectionSummary(result);
+}));
+const runInstagram = get('#run-ig-collection');
+runInstagram.addEventListener('click', () => act(runInstagram, async () => {
+  const result = await api('/ops/instagram/collection/run', {});
+  await refresh();
+  return `Instagram 초안 ${result.drafts}건을 만들었습니다. ${result.errors.join(' ')}`.trim();
 }));
 
 for (const example of document.querySelectorAll('[data-prompt]')) {
@@ -392,26 +419,31 @@ async function refresh() {
     : `${modelProvider} 키 미설정 · 저장된 예시만 사용`;
   get('#preview-provider').textContent = replyStatus;
   renderPublishing();
-  renderInstagramAutomation(replyStatus);
-  get('#ig-status').textContent = settings.instagram ? '수신 설정 완료' : '연결 전';
-  setBadge('#ig-auto-status', `자동 게시 ${settings.instagramAuto.enabled ? '켜짐' : '꺼짐'}`, settings.instagramAuto.enabled ? 'green' : 'neutral');
+  renderInstagramAutomation();
+  for (const control of connectionForms) control.render();
+  const connectedChat = settings.xChat.configured && settings.xChat.pinConfigured;
+  setConnectionState('instagram', settings.instagram, '설정 필요');
+  setConnectionState('x', Boolean(settings.x.account), settings.x.configured ? '승인 대기' : '설정 필요');
+  setConnectionState('xchat', connectedChat, '설정 필요');
+  get('#ig-status').textContent = settings.instagram ? `@${settings.instagramHandle} · 멘션 수신 중` : '서버에서 계정을 연결해 주세요.';
+  const igSchedule = settings.instagramAutomation.collection;
+  const igMode = settings.instagramAuto.enabled ? '자동 게시' : igSchedule.minutes ? '자동 초안' : '수동 검토';
+  setBadge('#ig-auto-status', igMode, settings.instagramAuto.enabled ? 'green' : 'neutral');
   get('#x-status').textContent = settings.x.account ? `@${settings.x.account} 연결됨` :
     settings.x.accountIdConfigured ? '연결 전' : '공개 답글용 일반 계정 설정 필요';
   connect.disabled = !settings.x.configured;
+  connect.textContent = settings.x.account ? '다시 연결' : 'X 연결';
   poll.disabled = !settings.x.account;
-  get('#chat-account').hidden = !settings.xChat.configured;
-  get('#chat-status').textContent = settings.xChat.pinConfigured ? '테스트 대화 설정 완료' : '테스트 PIN 설정 필요';
-  pollChat.disabled = !settings.xChat.pinConfigured;
+  runX.disabled = !settings.x.account || settings.xAutomation.collection.running;
+  runInstagram.disabled = !settings.instagram || igSchedule.running;
+  get('#chat-status').textContent = connectedChat ? '지정된 테스트 대화 연결됨' : '서버에서 봇 토큰, PIN과 테스트 발신자를 설정해 주세요.';
+  pollChat.disabled = !connectedChat || settings.xChat.automation.running;
   get('#make-preview').disabled = false;
   const search = get('#search');
   search.disabled = !settings.search;
   if (!settings.search || previous?.instagramAutomation.search !== settings.instagramAutomation.search || previous?.searchProvider !== settings.searchProvider) {
     search.checked = settings.search && settings.instagramAutomation.search;
   }
-  const { minutes, running, last } = settings.collection;
-  runCollection.disabled = !minutes || running;
-  get('#collection-status').textContent = minutes ? `${minutes}분 간격 · 실행당 초안 최대 ${settings.collection.limit}건` : '예약 수집 꺼짐';
-  get('#collection-last').textContent = running ? '수집 중…' : last ? `최근 실행 ${receivedDate.format(Date.parse(last.finishedAt))}. ${collectionSummary(last)}` : '';
   await loadInbox();
 }
 
@@ -419,6 +451,10 @@ function setBadge(selector, label, tone) {
   const badge = get(selector);
   badge.textContent = label;
   badge.dataset.tone = tone;
+}
+
+function setConnectionState(platform, connected, pending) {
+  setBadge(`#connection-state-${platform}`, connected ? '연결됨' : pending, connected ? 'green' : 'neutral');
 }
 
 const replyForm = get('#reply-settings');
@@ -449,7 +485,7 @@ function updateAutomationFields() {
   get('#ig-automation-note').textContent = note.trim();
 }
 
-function renderInstagramAutomation(model) {
+function renderInstagramAutomation() {
   const current = settings.instagramAutomation;
   if (!automationDirty) {
     automationMode.value = current.mode;
@@ -457,10 +493,7 @@ function renderInstagramAutomation(model) {
     automationSearch.checked = current.search;
     automationSources.checked = current.includeSources;
   }
-  get('#ig-automation-fields').disabled = false;
-  const state = settings.instagramAuto.enabled ? '자동 게시 켜짐' :
-    current.collection.minutes ? '자동 초안 켜짐' : '자동화 꺼짐';
-  get('#ig-automation-summary').textContent = `${state} · ${model}`;
+  get('#ig-automation-fields').disabled = !settings.instagram;
   const last = current.collection.last;
   get('#ig-automation-last').textContent = last
     ? `최근 실행 ${receivedDate.format(Date.parse(last.finishedAt))} · 초안 ${last.drafts}건 · 게시 ${last.instagramPublished}건 ${last.errors.join(' ')}`.trim() : '';
@@ -486,8 +519,60 @@ automationForm.addEventListener('submit', async (event) => {
   } catch (error) {
     message.textContent = error.message;
   } finally {
-    fields.disabled = false;
+    fields.disabled = !settings.instagram;
   }
+});
+
+const connectionForms = [
+  { id: 'x', name: 'X', route: '/ops/x-automation', option: 'search', current: () => settings.xAutomation,
+    ready: () => settings.x.configured, available: () => settings.search,
+    note: () => !settings.x.account ? '계정을 승인하면 멘션을 수집할 수 있습니다.' : '초안은 검토함에서 확인할 수 있습니다.',
+    recent: (value) => value.collection.running ? '수집 중…' : value.collection.last && collectionSummary(value.collection.last) },
+  { id: 'xchat', name: 'X DM', route: '/ops/x-chat-automation', option: 'sendEnabled', current: () => settings.xChat.automation,
+    ready: () => settings.xChat.configured && settings.xChat.pinConfigured, available: () => settings.xChat.sendAllowed,
+    note: () => settings.xChat.sendAllowed ? '지정된 대화에서 YouKnowWhat 테스트:로 시작하는 DM을 가져옵니다.' : '수동 답장을 사용하려면 서버에서 발송 권한을 열어 주세요.',
+    recent: (value) => value.running ? '수집 중…' : value.last && (value.last.error || `최근 수집 · DM ${value.last.count}건 · 초안 ${value.last.drafts}건`) },
+].map(({ id, name, route, option, current, ready, available, note, recent }) => {
+  const form = get(`#${id}-automation-form`);
+  const fields = form.querySelector('fieldset');
+  const mode = form.elements.namedItem('mode');
+  const minutes = form.elements.namedItem('minutes');
+  const toggle = form.elements.namedItem(option);
+  let dirty = false;
+  let saving = false;
+  function render() {
+    const value = current();
+    if (!dirty) {
+      mode.value = value.mode;
+      minutes.value = value.minutes;
+      toggle.checked = value[option];
+    }
+    fields.disabled = saving || !ready();
+    minutes.disabled = mode.value === 'manual';
+    toggle.disabled = !available();
+    get(`#${id}-automation-note`).textContent = note();
+    get(`#${id}-automation-last`).textContent = recent(value) || '';
+  }
+  form.addEventListener('input', () => { dirty = true; render(); });
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    saving = true;
+    render();
+    message.textContent = `${name} 설정 저장 중…`;
+    try {
+      const interval = mode.value === 'manual' ? current().minutes : Number(minutes.value);
+      await api(route, { mode: mode.value, minutes: interval, [option]: toggle.checked && available() });
+      dirty = false;
+      await refresh();
+      message.textContent = `${name} 설정을 저장했습니다.`;
+    } catch (error) {
+      message.textContent = error.message;
+    } finally {
+      saving = false;
+      render();
+    }
+  });
+  return { render };
 });
 
 function updateSettingsFields() {

@@ -54,40 +54,51 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
     instagram: publishControls.instagram && (store.loadPublishing('instagram') ?? publishDefaults.instagram),
     x: publishControls.x && (store.loadPublishing('x') ?? publishDefaults.x),
   };
-  const sendChat = env.X_CHAT_ALLOW_SEND === 'true' && xChat.configured && xChat.pinConfigured;
+  const chatReady = xChat.configured && xChat.pinConfigured;
+  const chatSendDefault = env.X_CHAT_ALLOW_SEND === 'true';
+  const chatSendAllowed = chatReady && (chatSendDefault || env.X_CHAT_ALLOW_OPERATOR_SEND === 'true');
   const replies = createReplySettings(env, store, fetcher, options.draftBatch);
   const testComment = env.IG_AUTO_PUBLISH_TEST_COMMENT_ID?.trim();
   if (testComment && !externalId(testComment)) throw new Error('IG_AUTO_PUBLISH_TEST_COMMENT_ID에는 댓글 ID를 입력해 주세요.');
   const instagramAutoAllowed = Boolean(env.IG_AUTO_PUBLISH === 'true' && publishDefaults.instagram && schedule.minutes && ig.ready && !testComment);
   const autoPublishSince = Date.now();
   const automationDefaults = { mode: 'manual', minutes: 5, search: false, includeSources: false, activatedAt: null };
-  let savedAutomation = store.loadInstagramAutomation();
+  let savedAutomation = store.loadAutomation('instagram');
+  let savedX = store.loadAutomation('x');
+  let savedChat = store.loadAutomation('xchat');
   const automation = () => savedAutomation ?? automationDefaults;
+  const xAutomation = () => savedX ?? { mode: schedule.minutes ? 'draft' : 'manual', minutes: schedule.minutes || 15, search: false };
+  const chatAutomation = () => savedChat ?? { mode: 'manual', minutes: 15, sendEnabled: chatSendDefault };
+  const sendChat = () => chatSendAllowed && chatAutomation().sendEnabled;
   const instagramMinutes = () => ig.ready && automation().mode !== 'manual' ? automation().minutes : 0;
-  let instagramTimer;
+  const xMinutes = () => x.status() && xAutomation().mode === 'draft' ? xAutomation().minutes : 0;
+  const chatMinutes = () => chatReady && chatAutomation().mode === 'draft' ? chatAutomation().minutes : 0;
+  const timers = new Map();
   const expectedAuth = password ? `Basic ${Buffer.from(`operator:${password}`).toString('base64')}` : null;
   const busyItems = new Set();
   let polling = false;
   let pollingChat = false;
+  let lastChat = null;
   let nextCleanup = 0;
+  const collectionOptions = { limit: schedule.limit, store, busyItems, preparePrompt };
+  const legacyPlatforms = () => [!savedAutomation && 'instagram', !savedX && 'x', !savedChat && 'xchat'].filter(Boolean);
   const collection = createCollection({ ...schedule, store, busyItems, preparePrompt, getDraftBatch: () => replies.current().draftBatch,
-    pollX: () => x.status() ? pollX() : null,
-    pending: (now, limit) => store.pending(now, limit, savedAutomation ? false : null),
+    pollX: () => !savedX && x.status() ? pollX() : null,
+    pending: (now, limit) => store.pending(now, limit, legacyPlatforms()),
     publishDraft: instagramAutoAllowed ? (id) => !savedAutomation && publishCollectedInstagramDraft(id, autoPublishSince) : null,
   });
-  const instagramCollection = createCollection({ limit: schedule.limit, store, busyItems, preparePrompt,
-    getMinutes: instagramMinutes, pollX: () => null, pending: (now, limit) => store.pending(now, limit, true),
-    getDraftBatch: () => {
-      const { draftBatch, search } = replies.current();
-      if (!automation().search || !draftBatch) return draftBatch;
-      if (!search) return async () => { throw new HttpError(409, 'Instagram 자동 초안의 웹 검색 제공자를 확인해 주세요.'); };
-      return (prompts) => draftWithOptionalResearch(prompts, draftBatch, search);
-    },
+  const instagramCollection = createCollection({ ...collectionOptions,
+    getMinutes: instagramMinutes, pollX: () => null, pending: (now, limit) => store.pending(now, limit, ['instagram']),
+    getDraftBatch: () => scheduledDrafter(automation().search),
     publishDraft: (id) => {
       const { mode, activatedAt, includeSources } = automation();
       if (mode !== 'publish' || testComment) return false;
       return publishCollectedInstagramDraft(id, activatedAt, includeSources);
     },
+  });
+  const xCollection = createCollection({ ...collectionOptions,
+    getMinutes: xMinutes, pollX, pending: (now, limit) => store.pending(now, limit, ['x']),
+    getDraftBatch: () => scheduledDrafter(xAutomation().search),
   });
 
   const files = new Map([
@@ -153,6 +164,13 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
       : draft));
   }
 
+  function scheduledDrafter(useSearch) {
+    const { draftBatch, search } = replies.current();
+    if (!useSearch || !draftBatch) return draftBatch;
+    if (!search) return async () => { throw new HttpError(409, '답글 설정에서 웹 검색 제공자를 확인해 주세요.'); };
+    return (prompts) => draftWithOptionalResearch(prompts, draftBatch, search);
+  }
+
   async function previewDraft(prompt, useSearch) {
     const { draftBatch, search } = replies.current();
     if (!draftBatch) return exampleReply(prompt);
@@ -178,7 +196,12 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
       // Draft one message per operator request. A later call can pick up a saved DM.
       const next = replies.current().draftBatch && items.find(({ id }) => store.get(id)?.status === 'new' && !busyItems.has(id));
       if (next) await manageItem(next.id, 'draft', {});
-      return { count, drafts: next ? 1 : 0 };
+      const result = { count, drafts: next ? 1 : 0 };
+      lastChat = { ...result, finishedAt: new Date().toISOString() };
+      return result;
+    } catch (error) {
+      lastChat = { error: error instanceof HttpError ? error.message : '테스트 DM을 처리하지 못했습니다.', finishedAt: new Date().toISOString() };
+      throw error;
     } finally {
       pollingChat = false;
     }
@@ -257,11 +280,11 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
         return await sendReply(item, item.draft);
       }
       const chatTest = item.platform === 'xchat';
-      if (chatTest ? !sendChat : !publish[item.platform]) {
+      if (chatTest ? !sendChat() : !publish[item.platform]) {
         throw new HttpError(409, chatTest ? '테스트 DM 발송이 꺼져 있습니다.' : '이 플랫폼의 실제 게시가 꺼져 있습니다.');
       }
       const includeSources = typeof body.includeSources === 'boolean' ? body.includeSources : automation().includeSources;
-      return await sendReply(item, body.text, includeSources, () => chatTest ? sendChat : publish[item.platform]);
+      return await sendReply(item, body.text, includeSources, () => chatTest ? sendChat() : publish[item.platform]);
     } finally {
       busyItems.delete(id);
     }
@@ -325,8 +348,9 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
       if (pathname === '/auth/x/callback' && req.method === 'GET') {
         const cookie = req.headers.cookie?.split(';').map((part) => part.trim()).find((part) => part.startsWith('ykw_x_state='))?.slice(12);
         await x.finish(url.searchParams, cookie);
+        scheduleAutomation('x', savedX ? xMinutes() : 0, xCollection.collect, () => xCollection.status().running);
         res.setHeader('Set-Cookie', `ykw_x_state=; Path=/auth/x/callback; Max-Age=0; HttpOnly; SameSite=Lax${base.protocol === 'https:' ? '; Secure' : ''}`);
-        res.writeHead(303, { Location: '/operator' });
+        res.writeHead(303, { Location: '/operator#accounts/x' });
         return res.end();
       }
       if (pathname === '/ops/status' && req.method === 'GET') {
@@ -335,10 +359,12 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
         const autoPublish = savedAutomation ? igAutomation.mode === 'publish' && ig.ready && !testComment && (!igAutomation.search || searchProvider)
           : instagramAutoAllowed;
         return send(200, { x: { configured: x.configured, account: x.status(), accountIdConfigured: externalId(env.X_BOT_USER_ID) },
-          instagram: ig.ready, publish, publishControls,
+          instagram: ig.ready, instagramHandle: ig.ready ? env.IG_HANDLE : null, publish, publishControls,
           instagramAuto: { enabled: Boolean(autoPublish && publish.instagram && draftBatch), testConfigured: Boolean(testComment) },
           instagramAutomation: { ...igAutomation, collection: instagramCollection.status() },
-          xChat: { configured: xChat.configured, pinConfigured: xChat.pinConfigured, sendEnabled: sendChat },
+          xAutomation: { ...xAutomation(), collection: savedX ? xCollection.status() : { ...collection.status(), minutes: xMinutes() } },
+          xChat: { configured: xChat.configured, pinConfigured: xChat.pinConfigured, sendEnabled: sendChat(), sendAllowed: chatSendAllowed,
+            automation: { ...chatAutomation(), sendEnabled: sendChat(), running: pollingChat, last: lastChat } },
           model: agentDraft ? 'claude-agent-sdk' : null, replyMode: values.replyMode, search: Boolean(searchProvider),
           searchProvider, collection: collection.status(),
         });
@@ -359,9 +385,33 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
           if (mode !== 'manual' && search && !replies.current().search) throw new HttpError(409, '답글 설정에서 쓸 수 있는 웹 검색 제공자를 먼저 설정해 주세요.');
           const activatedAt = mode === 'publish' ? savedAutomation?.activatedAt ?? (Date.now() + 1) : null;
           const next = { mode, minutes, search, includeSources, activatedAt };
-          store.saveInstagramAutomation(next);
+          store.saveAutomation('instagram', next);
           savedAutomation = next;
-          scheduleInstagramAutomation();
+          scheduleAutomation('instagram', instagramMinutes(), instagramCollection.collect, () => instagramCollection.status().running);
+          return send(200, next);
+        }
+        if (pathname === '/ops/x-automation' || pathname === '/ops/x-chat-automation') {
+          const { mode, minutes, search, sendEnabled } = body;
+          if (!['manual', 'draft'].includes(mode) || !Number.isInteger(minutes) || minutes < 1 || minutes > 1440) {
+            throw new HttpError(400, '수집 방식과 1~1440분 간격을 확인해 주세요.');
+          }
+          if (pathname === '/ops/x-automation') {
+            if (typeof search !== 'boolean') throw new HttpError(400, 'X 웹 검색 설정을 확인해 주세요.');
+            if (!x.configured) throw new HttpError(409, '서버에서 공개 답글용 X 계정을 설정해 주세요.');
+            if (mode === 'draft' && search && !replies.current().search) throw new HttpError(409, '답글 설정에서 웹 검색 제공자를 선택해 주세요.');
+            const next = { mode, minutes, search };
+            store.saveAutomation('x', next);
+            savedX = next;
+            scheduleAutomation('x', xMinutes(), xCollection.collect, () => xCollection.status().running);
+            return send(200, next);
+          }
+          if (typeof sendEnabled !== 'boolean') throw new HttpError(400, '테스트 DM 답장 설정을 확인해 주세요.');
+          if (!chatReady) throw new HttpError(409, '서버에서 X Chat 봇과 테스트 대화를 설정해 주세요.');
+          if (sendEnabled && !chatSendAllowed) throw new HttpError(409, '서버에서 테스트 DM 수동 발송을 허용해 주세요.');
+          const next = { mode, minutes, sendEnabled };
+          store.saveAutomation('xchat', next);
+          savedChat = next;
+          scheduleAutomation('xchat', chatMinutes(), pollChat, () => pollingChat);
           return send(200, next);
         }
         if (pathname === '/ops/publishing') {
@@ -381,6 +431,14 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
         }
         if (pathname === '/ops/x/poll') return send(200, await pollX());
         if (pathname === '/ops/x/chat/poll') return send(200, await pollChat());
+        if (pathname === '/ops/x/collection/run') {
+          if (!x.status()) throw new HttpError(409, '공개 답글용 X 계정을 먼저 연결해 주세요.');
+          return send(200, await xCollection.collect({ manual: true }));
+        }
+        if (pathname === '/ops/instagram/collection/run') {
+          if (!ig.ready) throw new HttpError(409, 'Instagram 계정을 먼저 연결해 주세요.');
+          return send(200, await instagramCollection.collect({ manual: true }));
+        }
         if (pathname === '/ops/collection/run') return send(200, await collection.collect());
         if (pathname === '/ops/preview') {
           return send(200, { draft: await previewDraft(inputText(body.text), body.search) });
@@ -397,25 +455,21 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
       });
     }
   });
-  function scheduleInstagramAutomation() {
-    clearInterval(instagramTimer);
-    const minutes = instagramMinutes();
+  function scheduleAutomation(platform, minutes, run, running) {
+    clearInterval(timers.get(platform));
+    timers.delete(platform);
     if (!server.listening || !minutes) return;
-    instagramTimer = setInterval(() => {
-      if (!instagramCollection.status().running) void instagramCollection.collect().catch(() => console.error('Instagram automation failed'));
-    }, minutes * 60000);
+    timers.set(platform, setInterval(() => {
+      if (!running()) void run().catch(() => console.error(`${platform} automation failed`));
+    }, minutes * 60000));
   }
-  server.on('listening', scheduleInstagramAutomation);
-  server.on('close', () => clearInterval(instagramTimer));
-  if (schedule.minutes) {
-    let timer;
-    server.on('listening', () => {
-      timer = setInterval(() => {
-        if (!collection.status().running) void collection.collect().catch(() => console.error('Scheduled collection failed'));
-      }, schedule.minutes * 60000);
-    });
-    server.on('close', () => clearInterval(timer));
-  }
+  server.on('listening', () => {
+    scheduleAutomation('instagram', instagramMinutes(), instagramCollection.collect, () => instagramCollection.status().running);
+    scheduleAutomation('x', savedX ? xMinutes() : 0, xCollection.collect, () => xCollection.status().running);
+    scheduleAutomation('xchat', chatMinutes(), pollChat, () => pollingChat);
+    scheduleAutomation('collection', schedule.minutes, collection.collect, () => collection.status().running);
+  });
+  server.on('close', () => timers.forEach(clearInterval));
   return { server, host, port, origin: base.origin };
 }
 
