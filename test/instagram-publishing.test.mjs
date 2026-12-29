@@ -28,6 +28,9 @@ async function instagramOperator(t, config, externalFetch = null) {
       return comment === '502' ? new Response(null, { status: 503 }) : Response.json({ id: '901' });
     }
     assert.equal(url.searchParams.get('appsecret_proof'), proof);
+    if (url.searchParams.get('fields') === 'website') {
+      return Response.json({ website: env.PUBLIC_SITE_ORIGIN ? `${env.PUBLIC_SITE_ORIGIN}/sources` : null });
+    }
     return Response.json({ mentioned_comment: { text: '@test 테스트 질문' }, mentioned_media: { caption: '@test 사진 질문' } });
   }, { draftBatch: async (prompts) => prompts.map((prompt) => ({ text: `초안 ${prompt}`, sources: [] })) });
   server.listen(0, '127.0.0.1');
@@ -35,7 +38,7 @@ async function instagramOperator(t, config, externalFetch = null) {
   t.after(() => new Promise(resolve => server.close(resolve)));
   const base = `http://127.0.0.1:${server.address().port}`;
   const headers = { Authorization: `Basic ${Buffer.from(`operator:${env.OPERATOR_PASSWORD}`).toString('base64')}`, 'Content-Type': 'application/json' };
-  const request = (path, data, extra = {}) => fetch(base + path, data === undefined ? { headers } : {
+  const request = (path, data, extra = {}) => fetch(base + path, data === undefined ? { headers: { ...headers, ...extra } } : {
     method: 'POST', headers: { ...headers, ...extra }, body: JSON.stringify(data),
   });
   const notify = async (values) => {
@@ -131,7 +134,7 @@ test('Instagram UI automation drafts first, then publishes only subsequent comme
   t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: new Date('2026-01-01T00:00:00Z') });
   let searches = 0;
   const { request, notify, inbox, sent } = await instagramOperator(t, {
-    IG_ALLOW_OPERATOR_PUBLISH: 'true', WEB_SEARCH_PROVIDER: 'tavily', TAVILY_API_KEY: 'fixture',
+    IG_ALLOW_OPERATOR_PUBLISH: 'true', WEB_SEARCH_PROVIDER: 'tavily', TAVILY_API_KEY: 'fixture', PUBLIC_SITE_ORIGIN: 'https://public.example.test',
   }, async (url) => {
     assert.equal(url.href, 'https://api.tavily.com/search');
     searches++;
@@ -165,7 +168,15 @@ test('Instagram UI automation drafts first, then publishes only subsequent comme
   const result = await advanceSchedule();
   assert.equal(result.drafts, 3);
   assert.equal(result.instagramPublished, 1);
-  assert.deepEqual(sent, [{ comment: '503', text: '초안 테스트 질문\n\nhttps://research.example.test/article#results' }]);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].comment, '503');
+  assert.match(sent[0].text, /^초안 테스트 질문\n\n출처는 프로필 링크에서 코드 (?:[A-F0-9]{8})$/);
+  const code = sent[0].text.slice(-8);
+  const publicReply = await request(`/sources?code=${code.toLowerCase()}`, undefined, { Authorization: '' });
+  assert.equal(publicReply.status, 200);
+  const markup = await publicReply.text();
+  assert.match(markup, /href="https:\/\/research\.example\.test\/article#results"/);
+  assert.doesNotMatch(markup, /utm_source|초안 테스트 질문|mentioned_comment/);
   assert.equal(searches, 4);
   assert.equal((await status()).collection.minutes, 0);
   assert.equal((await request('/ops/inbox/ig:300:c:499/publish', { text: '검토한 답글', includeSources: false })).status, 200);
@@ -173,4 +184,37 @@ test('Instagram UI automation drafts first, then publishes only subsequent comme
   assert.equal((await request(endpoint, { ...settings, mode: 'manual' })).status, 200);
   assert.equal((await status()).instagramAuto.enabled, false);
   assert.equal((await status()).instagramAutomation.collection.minutes, 0);
+});
+
+test('public source index carries over already shared URLs and removes them when the reply is deleted', async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), 'ykw-public-sources-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const path = join(folder, 'app.sqlite');
+  const store = openStore(path);
+  const id = 'ig:300:c:501';
+  const privateId = 'ig:300:c:503';
+  const direct = 'https://evidence.example.test/paper';
+  store.ingest([id, privateId].map((record) => ({ id: record, platform: 'instagram', account: '300', target: '400' })));
+  const sources = [{ title: '<Article>', url: `${direct}?utm_source=fixture` }, { title: 'Unshared', url: 'https://evidence.example.test/unshared' }];
+  store.saveDraft(id, 'private prompt', { text: 'private draft', sources });
+  store.saveDraft(privateId, 'unpublished prompt', { text: 'unpublished draft', sources });
+  store.claim(id, `Reply\n\n${direct}`);
+  store.complete(id, '901');
+  const { request, inbox } = await instagramOperator(t, { DB_PATH: path, IG_ALLOW_PUBLISH: 'true' });
+  const code = (await inbox()).find((item) => item.id === id).source_code;
+  assert.match(code, /^[0-9A-F]{8}$/);
+  const recent = await request('/sources', undefined, { Authorization: '' });
+  assert.match(await recent.text(), new RegExp(`/sources\\?code=${code}`));
+  const publicReply = await request(`/sources?code=${code}`, undefined, { Authorization: '' });
+  assert.equal(publicReply.status, 200);
+  const markup = await publicReply.text();
+  assert.match(markup, /&lt;Article&gt;/);
+  assert.doesNotMatch(markup, /Unshared|unpublished|private prompt|ig:300|<Article>/);
+  assert.equal((await request(`/ops/inbox/${id}/delete`, {})).status, 200);
+  assert.equal((await request(`/sources?code=${code}`, undefined, { Authorization: '' })).status, 404);
+
+  const publish = await request(`/ops/inbox/${privateId}/publish`, { text: 'Answer', includeSources: true });
+  assert.equal(publish.status, 200);
+  const newlyPublished = (await inbox()).find((item) => item.id === privateId);
+  assert.match(newlyPublished.draft, /^Answer\n\nSource code [0-9A-F]{8}$/);
 });

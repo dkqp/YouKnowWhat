@@ -181,7 +181,7 @@ function renderInbox() {
         sourceToggle.addEventListener('change', () => sourceChoices.set(item.id, sourceToggle.checked));
         const label = document.createElement('label');
         label.className = 'check-label';
-        label.append(sourceToggle, ' 출처 링크 포함');
+        label.append(sourceToggle, ' 공개 출처 코드 붙이기');
         actions.append(label);
       }
       if (!chatTest && canSend) {
@@ -224,6 +224,18 @@ function renderInbox() {
       list.className = 'sources';
       sourcesList(list, sources);
       article.append(list);
+    }
+    if (item.status === 'sent' && item.source_code) {
+      const link = textNode('a', `공개 출처 ${item.source_code}`);
+      const url = new URL('/sources', get('.public-link').href);
+      url.searchParams.set('code', item.source_code);
+      link.href = url.href;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      const detail = document.createElement('p');
+      detail.className = 'entry-detail';
+      detail.append(link);
+      article.append(detail);
     }
     addButton('기록 삭제', async () => {
       if (!window.confirm('검토함에서 이 원문과 초안을 삭제할까요?')) return '';

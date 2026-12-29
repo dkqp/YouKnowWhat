@@ -35,19 +35,22 @@ export function exampleReply(input) {
   return null;
 }
 
-export function instagramReplyWithSources(text, savedSources) {
-  const links = new Set();
-  for (const source of savedSources ? JSON.parse(savedSources) : []) {
+export function publicSourceLinks(savedSources) {
+  let candidates;
+  try { candidates = savedSources ? JSON.parse(savedSources) : []; } catch { return []; }
+  const links = new Map();
+  for (const source of Array.isArray(candidates) ? candidates : []) {
     if (typeof source?.url !== 'string' || !URL.canParse(source.url)) continue;
     const url = new URL(source.url);
     if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) continue;
     for (const key of [...url.searchParams.keys()]) {
       if (key.startsWith('utm_')) url.searchParams.delete(key);
     }
-    if ([...`${text}\n\n${[...links, url.href].join('\n')}`].length <= 400) links.add(url.href);
-    if (links.size === 2) break;
+    const title = typeof source.title === 'string' ? source.title.trim().slice(0, 250) : '';
+    if (!links.has(url.href)) links.set(url.href, { url: url.href, title: title || url.hostname });
+    if (links.size === 8) break;
   }
-  return links.size ? `${text}\n\n${[...links].join('\n')}` : text;
+  return [...links.values()];
 }
 
 export function mechanicalReply(input, fixedText) {

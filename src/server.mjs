@@ -4,8 +4,9 @@ import { fileURLToPath } from 'node:url';
 import { HttpError, externalId, matches, readBody, readJson } from './http.mjs';
 import { collectionSettings, createCollection } from './collection.mjs';
 import { instagram, xPlatform } from './platforms.mjs';
+import { renderPublicSources } from './public-sources.mjs';
 import { createReplySettings } from './reply-settings.mjs';
-import { exampleReply, instagramReplyWithSources } from './replies.mjs';
+import { exampleReply, publicSourceLinks } from './replies.mjs';
 import { openStore } from './store.mjs';
 import { xChatTest } from './x-chat.mjs';
 
@@ -28,10 +29,16 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
     throw new Error('PUBLIC_SITE_ORIGIN에는 공개 사이트의 HTTPS 주소만 입력해 주세요.');
   }
   const publicSiteHref = publicSite.href.replaceAll('&', '&amp;').replaceAll('"', '&quot;');
+  const sourcesPage = new URL('/sources', publicSite);
   const graphVersion = env.IG_GRAPH_VERSION || 'v26.0';
   if (!/^v\d+\.\d+$/.test(graphVersion)) throw new Error('IG_GRAPH_VERSION 형식을 확인해 주세요.');
   const schedule = collectionSettings(env);
   const store = openStore(env.DB_PATH || './data/app.sqlite', env.TOKEN_ENCRYPTION_KEY);
+  for (const item of store.publishedWithLegacySources()) {
+    const published = new Set(item.draft.split(/\s+/));
+    const links = publicSourceLinks(item.sources).filter(({ url }) => published.has(url));
+    if (links.length) store.attachLegacySources(item.id, store.newSourceCode(), links);
+  }
   const ig = instagram({ version: graphVersion, accountId: env.IG_ACCOUNT_ID, handle: env.IG_HANDLE,
     token: env.IG_ACCESS_TOKEN, secret: env.META_APP_SECRET, verifyToken: env.META_VERIFY_TOKEN }, fetcher);
   const x = xPlatform({ clientId: env.X_CLIENT_ID, clientSecret: env.X_CLIENT_SECRET,
@@ -161,7 +168,7 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
     }
   }
 
-  async function sendReply(item, value, includeSources = false) {
+  async function sendReply(item, value, includeSources = false, canSend = () => true) {
     const chatTest = item.platform === 'xchat';
     const text = inputText(value, item.platform === 'x' ? 135 : 400);
     if (!chatTest && /[@＠]|https?:|www\.|[a-z0-9-]+\.[a-z]{2,}\b/i.test(text)) {
@@ -174,8 +181,20 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
       if (!ig.ready || item.account !== env.IG_ACCOUNT_ID) throw new HttpError(409, 'Instagram 수신 계정과 게시 계정을 확인해 주세요.');
       send = (value) => ig.publish(item, value);
     }
-    const message = item.platform === 'instagram' && includeSources ? instagramReplyWithSources(text, item.sources) : text;
-    if (!store.claim(item.id, message)) throw new HttpError(409, '이미 처리된 멘션입니다.');
+    const links = item.platform === 'instagram' && includeSources ? publicSourceLinks(item.sources) : [];
+    let source = null;
+    let message = text;
+    if (links.length) {
+      const inProfile = await ig.profileLinksTo(sourcesPage);
+      source = { code: store.newSourceCode(), links };
+      const label = /\p{Script=Hangul}/u.test(text)
+        ? (inProfile ? '출처는 프로필 링크에서 코드' : '출처 코드')
+        : (inProfile ? 'Sources in bio · Code' : 'Source code');
+      message = `${text}\n\n${label} ${source.code}`;
+      if ([...message].length > 400) throw new HttpError(400, '출처 코드 안내를 포함해 답글을 400자 이하로 줄여 주세요.');
+    }
+    if (!canSend()) throw new HttpError(409, '게시 허용 설정이 변경됐습니다.');
+    if (!store.claim(item.id, message, source)) throw new HttpError(409, '이미 처리된 멘션입니다.');
     try {
       const posted = await send(message);
       store.complete(item.id, posted);
@@ -189,10 +208,12 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
   }
 
   async function publishCollectedInstagramDraft(id, since, includeSources) {
-    if (!publish.instagram) return false;
+    const canSend = () => publish.instagram && (savedAutomation
+      ? savedAutomation.mode === 'publish' && savedAutomation.activatedAt === since && !testComment : instagramAutoAllowed);
+    if (!canSend()) return false;
     const item = store.get(id);
     if (item?.platform !== 'instagram' || item.status !== 'ready' || !item.comment || item.received < since) return false;
-    await sendReply(item, item.draft, includeSources);
+    await sendReply(item, item.draft, includeSources, canSend);
     return true;
   }
 
@@ -224,7 +245,7 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
         throw new HttpError(409, chatTest ? '테스트 DM 발송이 꺼져 있습니다.' : '이 플랫폼의 실제 게시가 꺼져 있습니다.');
       }
       const includeSources = typeof body.includeSources === 'boolean' ? body.includeSources : automation().includeSources;
-      return await sendReply(item, body.text, includeSources);
+      return await sendReply(item, body.text, includeSources, () => chatTest ? sendChat : publish[item.platform]);
     } finally {
       busyItems.delete(id);
     }
@@ -258,6 +279,12 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
 
       const asset = files.get(pathname);
       if (req.method === 'GET' && asset) return send(200, asset.content, asset.mime);
+      if (req.method === 'GET' && pathname === '/sources') {
+        const code = (url.searchParams.get('code') ?? '').trim().toUpperCase();
+        const reply = /^[0-9A-F]{8}$/.test(code) ? store.publicReply(code) : null;
+        const recent = code ? [] : store.recentPublicReplies();
+        return send(code && !reply ? 404 : 200, renderPublicSources({ code: code.slice(0, 8), reply, recent }), 'text/html; charset=utf-8');
+      }
       if (req.method === 'GET' && pathname === '/api/info') return send(200, { contact: env.CONTACT_EMAIL || null });
       if (req.method === 'GET' && pathname === '/healthz') return send(200, { status: 'ok' });
       if (req.method === 'POST' && pathname === '/api/demo') {

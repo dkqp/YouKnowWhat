@@ -22,9 +22,13 @@ export function openStore(path, encryptionKey) {
     CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     UPDATE inbox SET status = 'review' WHERE status = 'sending';
   `);
-  if (!db.prepare('PRAGMA table_info(inbox)').all().some(({ name }) => name === 'draft_retry_at')) {
+  const columns = new Set(db.prepare('PRAGMA table_info(inbox)').all().map(({ name }) => name));
+  if (!columns.has('draft_retry_at')) {
     db.exec('ALTER TABLE inbox ADD COLUMN draft_retry_at INTEGER NOT NULL DEFAULT 0');
   }
+  if (!columns.has('source_code')) db.exec('ALTER TABLE inbox ADD COLUMN source_code TEXT');
+  if (!columns.has('public_sources')) db.exec('ALTER TABLE inbox ADD COLUMN public_sources TEXT');
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS inbox_source_code ON inbox (source_code) WHERE source_code IS NOT NULL');
   const all = db.prepare(`SELECT * FROM inbox WHERE status != 'deleted'
     ORDER BY status = 'ready' DESC,
       CASE WHEN status = 'ready' THEN received END ASC,
@@ -33,6 +37,9 @@ export function openStore(path, encryptionKey) {
   const select = db.prepare("SELECT * FROM inbox WHERE id = ? AND status != 'deleted'");
   const insert = db.prepare('INSERT OR IGNORE INTO inbox (id,platform,account,target,comment,prompt,received) VALUES (?,?,?,?,?,?,?)');
   const prune = db.prepare("DELETE FROM inbox WHERE status != 'sending' AND received < ?");
+  const codeExists = db.prepare('SELECT 1 FROM inbox WHERE source_code = ?');
+  const publicReply = db.prepare("SELECT source_code, public_sources FROM inbox WHERE source_code = ? AND status = 'sent' AND received >= ?");
+  const recentPublicReplies = db.prepare("SELECT source_code, public_sources FROM inbox WHERE source_code IS NOT NULL AND status = 'sent' AND received >= ? ORDER BY received DESC, rowid DESC LIMIT 12");
   const getValue = db.prepare('SELECT value FROM settings WHERE key = ?');
   const setValue = db.prepare('INSERT INTO settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value');
   const deleteValue = db.prepare('DELETE FROM settings WHERE key = ?');
@@ -76,14 +83,30 @@ export function openStore(path, encryptionKey) {
       db.prepare("UPDATE inbox SET status='ignored' WHERE id=? AND status IN ('new','ready')").run(id);
     },
     forget(id) {
-      return db.prepare("UPDATE inbox SET status='deleted', prompt=NULL, draft=NULL, sources=NULL, posted=NULL, comment=NULL WHERE id=? AND status!='sending'").run(id).changes;
+      return db.prepare("UPDATE inbox SET status='deleted', prompt=NULL, draft=NULL, sources=NULL, posted=NULL, comment=NULL, source_code=NULL, public_sources=NULL WHERE id=? AND status!='sending'").run(id).changes;
     },
-    claim(id, text) {
-      return db.prepare("UPDATE inbox SET status='sending', draft=? WHERE id=? AND status='ready'").run(text, id).changes;
+    claim(id, text, source = null) {
+      return db.prepare("UPDATE inbox SET status='sending', draft=?, source_code=?, public_sources=? WHERE id=? AND status='ready'")
+        .run(text, source?.code ?? null, source ? JSON.stringify(source.links) : null, id).changes;
     },
     complete(id, posted) {
       db.prepare("UPDATE inbox SET status=?, posted=? WHERE id=? AND status='sending'").run(posted ? 'sent' : 'review', posted, id);
     },
+    newSourceCode() {
+      let code;
+      do { code = randomBytes(4).toString('hex').toUpperCase(); } while (codeExists.get(code));
+      return code;
+    },
+    publishedWithLegacySources() {
+      return db.prepare("SELECT id, draft, sources FROM inbox WHERE platform='instagram' AND status='sent' AND source_code IS NULL AND sources IS NOT NULL AND draft LIKE '%http%' AND received >= ?")
+        .all(Date.now() - retention);
+    },
+    attachLegacySources(id, code, links) {
+      db.prepare("UPDATE inbox SET source_code=?, public_sources=? WHERE id=? AND status='sent' AND source_code IS NULL")
+        .run(code, JSON.stringify(links), id);
+    },
+    publicReply: (code) => publicReply.get(code, Date.now() - retention),
+    recentPublicReplies: () => recentPublicReplies.all(Date.now() - retention),
     readCursor(account) {
       const value = getValue.get(`x-cursor:${account}`)?.value;
       return value ? JSON.parse(value) : null;
