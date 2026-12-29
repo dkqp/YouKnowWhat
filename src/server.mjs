@@ -2,10 +2,10 @@ import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { HttpError, externalId, matches, readBody, readJson } from './http.mjs';
-import { createAgentDrafter } from './agent.mjs';
 import { collectionSettings, createCollection } from './collection.mjs';
 import { instagram, xPlatform } from './platforms.mjs';
-import { exampleReply, mechanicalReply, researchReply, tavilyResearchReply } from './replies.mjs';
+import { createReplySettings } from './reply-settings.mjs';
+import { exampleReply } from './replies.mjs';
 import { openStore } from './store.mjs';
 import { xChatTest } from './x-chat.mjs';
 
@@ -34,43 +34,19 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
     botId: env.X_BOT_USER_ID, testerId: env.X_CHAT_TEST_USER_ID }, fetcher, options.connectChat);
   const publish = { instagram: env.IG_ALLOW_PUBLISH === 'true', x: env.X_ALLOW_PUBLISH === 'true' };
   const sendChat = env.X_CHAT_ALLOW_SEND === 'true' && xChat.configured && xChat.pinConfigured;
-  const replyMode = env.REPLY_MODE?.trim() || 'openai';
-  if (!['openai', 'openrouter', 'mechanical'].includes(replyMode)) throw new Error('REPLY_MODE는 openai, openrouter, mechanical 중 하나여야 합니다.');
-  const openai = { key: env.OPENAI_API_KEY?.trim(), model: env.OPENAI_MODEL?.trim() || 'gpt-6-luna' };
-  const searchMode = replyMode === 'mechanical' ? 'none' : env.WEB_SEARCH_PROVIDER?.trim() || (replyMode === 'openrouter' ? 'tavily' : 'openai');
-  if (!['openai', 'tavily', 'none'].includes(searchMode)) throw new Error('WEB_SEARCH_PROVIDER는 openai, tavily, none 중 하나여야 합니다.');
-  if ((replyMode === 'openai' || searchMode === 'openai') && !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(openai.model)) {
-    throw new Error('OPENAI_MODEL 형식을 확인해 주세요.');
-  }
-  const openrouter = { key: env.OPENROUTER_API_KEY?.trim(), model: env.OPENROUTER_MODEL?.trim() || '~deepseek/deepseek-flash-latest' };
-  if (replyMode === 'openrouter' && !/^[~@]?[A-Za-z0-9][A-Za-z0-9_.:/-]{0,159}$/.test(openrouter.model)) {
-    throw new Error('OPENROUTER_MODEL 형식을 확인해 주세요.');
-  }
-  const model = replyMode === 'openrouter' ? openrouter : openai;
-  const agentDraft = replyMode === 'mechanical' ? null : options.draftBatch ?? (model.key
-    ? createAgentDrafter({ ...model, provider: replyMode, python: env.LITELLM_PYTHON || undefined })
-    : null);
-  const fixedText = env.REPLY_FIXED_TEXT?.trim().normalize('NFC');
-  if (replyMode === 'mechanical' && fixedText && [...fixedText].length > 135) throw new Error('REPLY_FIXED_TEXT는 135자 이하여야 합니다.');
-  const draftBatch = replyMode === 'mechanical' ? async (prompts) => prompts.map(prompt => mechanicalReply(prompt, fixedText)) : agentDraft;
-  const tavilyKey = agentDraft && searchMode === 'tavily'
-    ? env.TAVILY_API_KEY?.trim() || (env.TAVILY_API_KEY_FILE ? readFileSync(env.TAVILY_API_KEY_FILE, 'utf8').trim() : '')
-    : '';
-  const search = agentDraft && searchMode === 'openai' && openai.key
-    ? (prompt) => researchReply(prompt, { ...openai, fetcher })
-    : tavilyKey ? (prompt) => tavilyResearchReply(prompt, { key: tavilyKey, fetcher }) : null;
+  const replies = createReplySettings(env, store, fetcher, options.draftBatch);
   const testComment = env.IG_AUTO_PUBLISH_TEST_COMMENT_ID?.trim();
   if (testComment && !externalId(testComment)) throw new Error('IG_AUTO_PUBLISH_TEST_COMMENT_ID에는 댓글 ID를 입력해 주세요.');
-  const instagramAuto = Boolean(env.IG_AUTO_PUBLISH === 'true' && publish.instagram && schedule.minutes && draftBatch && ig.ready && !testComment);
+  const instagramAutoAllowed = Boolean(env.IG_AUTO_PUBLISH === 'true' && publish.instagram && schedule.minutes && ig.ready && !testComment);
   const autoPublishSince = Date.now();
   const expectedAuth = password ? `Basic ${Buffer.from(`operator:${password}`).toString('base64')}` : null;
   const busyItems = new Set();
   let polling = false;
   let pollingChat = false;
   let nextCleanup = 0;
-  const collection = createCollection({ ...schedule, store, busyItems, preparePrompt, draftBatch,
+  const collection = createCollection({ ...schedule, store, busyItems, preparePrompt, getDraftBatch: () => replies.current().draftBatch,
     pollX: () => x.status() ? pollX() : null,
-    publishDraft: instagramAuto ? publishCollectedInstagramDraft : null,
+    publishDraft: instagramAutoAllowed ? publishCollectedInstagramDraft : null,
   });
 
   const files = new Map([
@@ -82,6 +58,7 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
     ['/style.css', ['style.css', 'text/css; charset=utf-8']],
     ['/demo.js', ['demo.js', 'text/javascript; charset=utf-8']],
     ['/operator.js', ['operator.js', 'text/javascript; charset=utf-8']],
+    ['/operator.css', ['operator.css', 'text/css; charset=utf-8']],
   ].map(([route, [file, mime]]) => [route, { mime, content: readFileSync(new URL(`../public/${file}`, import.meta.url), 'utf8') }]));
 
   async function pollX() {
@@ -120,8 +97,10 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
   }
 
   async function draftForOperator(prompt, useSearch) {
+    const { draftBatch, search, values } = replies.current();
     if (!draftBatch) return exampleReply(prompt);
-    const research = useSearch && search ? await search(prompt) : null;
+    const wantsSearch = typeof useSearch === 'boolean' ? useSearch : values.searchByDefault;
+    const research = wantsSearch && search ? await search(prompt) : null;
     const [draft] = await draftBatch([prompt], research?.text);
     return research ? { ...draft, sources: research.sources } : draft;
   }
@@ -133,7 +112,7 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
       const items = await xChat.readMessages();
       const count = store.ingest(items);
       // Draft one message per operator request. A later call can pick up a saved DM.
-      const next = draftBatch && items.find(({ id }) => store.get(id)?.status === 'new' && !busyItems.has(id));
+      const next = replies.current().draftBatch && items.find(({ id }) => store.get(id)?.status === 'new' && !busyItems.has(id));
       if (next) await manageItem(next.id, 'draft', {});
       return { count, drafts: next ? 1 : 0 };
     } finally {
@@ -185,7 +164,7 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
       if (action === 'draft') {
         const prompt = await preparePrompt(item);
         if (!prompt) return { ignored: true };
-        const draft = await draftForOperator(prompt, body.search === true && item.platform !== 'xchat');
+        const draft = await draftForOperator(prompt, item.platform === 'xchat' ? false : body.search);
         if (draft) store.saveDraft(id, prompt, draft);
         else store.savePrompt(id, prompt);
         return { draft, prompt };
@@ -220,7 +199,7 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
       if (local && req.headers.host !== base.host) throw new HttpError(421, `이 앱은 ${base.origin}에서 열어 주세요.`);
       const url = new URL(req.url, base.origin);
       const { pathname } = url;
-      const privateRoute = pathname === '/operator' || pathname.startsWith('/ops/') || pathname.startsWith('/auth/');
+      const privateRoute = ['/operator', '/operator.js', '/operator.css'].includes(pathname) || pathname.startsWith('/ops/') || pathname.startsWith('/auth/');
       if (privateRoute && expectedAuth && !matches(req.headers.authorization ?? '', expectedAuth)) {
         res.setHeader('WWW-Authenticate', 'Basic realm="You know what?", charset="UTF-8"');
         return send(401, { error: '운영자 로그인이 필요합니다.' });
@@ -264,16 +243,19 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
         return res.end();
       }
       if (pathname === '/ops/status' && req.method === 'GET') {
+        const { values, agentDraft, draftBatch, searchProvider } = replies.current();
         return send(200, { x: { configured: x.configured, account: x.status() }, instagram: ig.ready, publish,
-          instagramAuto: { enabled: instagramAuto, testConfigured: Boolean(testComment) },
+          instagramAuto: { enabled: instagramAutoAllowed && Boolean(draftBatch), testConfigured: Boolean(testComment) },
           xChat: { configured: xChat.configured, pinConfigured: xChat.pinConfigured, sendEnabled: sendChat },
-          model: agentDraft ? 'claude-agent-sdk' : null, replyMode, search: Boolean(search),
-          searchProvider: search ? searchMode : null, collection: collection.status(),
+          model: agentDraft ? 'claude-agent-sdk' : null, replyMode: values.replyMode, search: Boolean(searchProvider),
+          searchProvider, collection: collection.status(),
         });
       }
+      if (pathname === '/ops/reply-settings' && req.method === 'GET') return send(200, replies.view());
       if (pathname === '/ops/inbox' && req.method === 'GET') return send(200, { items: store.all() });
       if (req.method === 'POST' && pathname.startsWith('/ops/')) {
         const body = await readJson(req);
+        if (pathname === '/ops/reply-settings') return send(200, replies.save(body));
         if (pathname === '/ops/x/connect') {
           const { url: authorizationUrl, state } = x.begin();
           res.setHeader('Set-Cookie', `ykw_x_state=${state}; Path=/auth/x/callback; Max-Age=600; HttpOnly; SameSite=Lax${base.protocol === 'https:' ? '; Secure' : ''}`);
@@ -283,7 +265,7 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
         if (pathname === '/ops/x/chat/poll') return send(200, await pollChat());
         if (pathname === '/ops/collection/run') return send(200, await collection.collect());
         if (pathname === '/ops/preview') {
-          return send(200, { draft: await draftForOperator(inputText(body.text), body.search === true) });
+          return send(200, { draft: await draftForOperator(inputText(body.text), body.search) });
         }
         const match = pathname.match(/^\/ops\/inbox\/([a-z0-9:]+)\/(draft|publish|delete|auto-publish-test)$/);
         if (match) return send(200, await manageItem(match[1], match[2], body));

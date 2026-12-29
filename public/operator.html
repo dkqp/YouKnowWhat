@@ -1,47 +1,173 @@
 <!doctype html>
 <html lang="ko">
 <head>
-  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>운영자 · You know what?</title>
-  <link rel="stylesheet" href="/style.css"><script type="module" src="/operator.js"></script>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>운영 콘솔 · You know what?</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/operator.css">
+  <script type="module" src="/operator.js"></script>
 </head>
-<body>
-  <header class="site-header"><a class="brand" href="/">You know what<span>?</span></a><nav><a href="/">공개 페이지</a></nav></header>
-  <main class="inner">
-    <h1>답글 검토</h1>
-    <p class="status" id="message" role="status"></p>
-    <section class="panel">
-      <h2>계정 연결</h2>
-      <p id="connections">설정을 확인하는 중…</p>
+<body class="console">
+  <aside class="console-sidebar">
+    <a class="console-brand" href="#inbox"><span aria-hidden="true">?</span><strong>You know what?</strong></a>
+    <nav aria-label="운영 메뉴">
+      <a href="#inbox" data-view="inbox" aria-current="page"><span aria-hidden="true">▤</span>검토함</a>
+      <a href="#preview" data-view="preview"><span aria-hidden="true">✧</span>미리보기</a>
+      <a href="#settings" data-view="settings"><span aria-hidden="true">☷</span>답글 설정</a>
+      <a href="#accounts" data-view="accounts"><span aria-hidden="true">⌁</span>계정 및 수집</a>
+    </nav>
+    <a class="public-link" href="/">공개 페이지 <span aria-hidden="true">↗</span></a>
+  </aside>
+  <main class="console-main">
+    <header class="console-header">
+      <div><p class="console-label">운영 콘솔</p><h1 id="view-title">검토함</h1></div>
       <div class="controls">
-        <button id="connect-x" type="button" disabled>X 연결</button>
-        <button id="poll-x" type="button" disabled>X 멘션 가져오기</button>
-        <button id="poll-x-chat" type="button" hidden disabled>X 테스트 DM 가져오기</button>
-        <button id="run-collection" type="button" disabled>지금 수집하고 초안 만들기</button>
+        <span id="publish-status" class="state-pill">게시 상태 확인 중</span>
         <button id="reload" type="button">새로고침</button>
       </div>
-      <p class="note" id="collection-status"></p>
-    </section>
-    <section class="panel">
-      <h2>답글 미리보기</h2>
-      <form id="preview">
-        <label for="prompt">질문 또는 주장</label>
-        <textarea id="prompt" maxlength="800" required>코알라가 왜 술을 잘 마실까?</textarea>
-        <div class="controls">
-          <button class="primary" type="submit">답글 만들기</button>
-          <label><input type="checkbox" id="search" disabled> 웹 검색 사용</label>
+    </header>
+    <p class="console-message" id="message" role="status"></p>
+
+    <section data-panel="inbox" aria-label="검토함">
+      <dl class="console-metrics">
+        <div><dt>새 멘션</dt><dd id="count-new">–</dd></div>
+        <div><dt>검토할 초안</dt><dd id="count-ready">–</dd></div>
+        <div><dt>발송 완료</dt><dd id="count-sent">–</dd></div>
+      </dl>
+      <section class="console-card inbox-card">
+        <div class="card-head inbox-head">
+          <div><h2>받은 멘션</h2><p>인스타그램, X, X 테스트 DM 기록</p></div>
+          <div class="inbox-filters">
+            <label>채널
+              <select id="platform-filter">
+                <option value="all">전체 채널</option><option value="instagram">Instagram</option>
+                <option value="x">X</option><option value="xchat">X 테스트 DM</option>
+              </select>
+            </label>
+            <label>상태
+              <select id="status-filter">
+                <option value="all">전체 상태</option><option value="ready">검토 가능</option>
+                <option value="new">수신</option><option value="sent">발송 완료</option>
+                <option value="review">발송 결과 확인</option><option value="ignored">건너뜀</option>
+              </select>
+            </label>
+          </div>
         </div>
-      </form>
-      <output id="preview-reply" aria-live="polite"></output>
-      <ul class="sources" id="preview-sources"></ul>
+        <div class="controls batch-actions" id="batch-controls" hidden>
+          <button id="publish-selected" class="primary" type="button" disabled>선택한 답글 게시</button>
+          <span id="selected-count" aria-live="polite"></span>
+        </div>
+        <fieldset class="inbox-items" aria-label="멘션별 답글 검토"><div id="inbox-list"><p class="empty-state">목록을 불러오는 중…</p></div></fieldset>
+      </section>
     </section>
-    <section class="panel">
-      <h2>받은 멘션과 테스트 DM</h2>
-      <div class="controls" id="batch-controls" hidden>
-        <button id="publish-selected" class="primary" type="button" disabled>선택한 답글 게시</button>
-        <span class="status" id="selected-count" aria-live="polite"></span>
+
+    <section data-panel="preview" aria-label="미리보기" hidden>
+      <div class="console-columns">
+        <section class="console-card">
+          <div class="card-head"><div><h2>질문 또는 주장</h2><p>현재 답글 설정으로 응답을 시험합니다.</p></div></div>
+          <form class="card-body" id="preview-form">
+            <label class="sr-only" for="prompt">질문 또는 주장</label>
+            <textarea id="prompt" maxlength="800" rows="5" required>코알라가 왜 술을 잘 마실까?</textarea>
+            <div class="controls example-list" aria-label="예시">
+              <button type="button" data-prompt="코알라가 왜 술을 잘 마실까?">코알라와 술</button>
+              <button type="button" data-prompt="지구는 평평하다">평평한 지구</button>
+              <button type="button" data-prompt="눈은 차갑다">상식 퀴즈</button>
+            </div>
+            <div class="preview-actions">
+              <label class="check-label"><input type="checkbox" id="search" disabled> 웹 검색 사용</label>
+              <button class="primary" type="submit" id="make-preview" disabled>답글 만들기</button>
+            </div>
+          </form>
+        </section>
+        <section class="console-card preview-result">
+          <div class="card-head"><div><h2>답글</h2><p id="preview-provider">답글 설정 확인 중</p></div></div>
+          <div class="card-body">
+            <output id="preview-reply" aria-live="polite">여기에 미리보기 답글이 표시됩니다.</output>
+            <ul class="sources" id="preview-sources"></ul>
+          </div>
+        </section>
       </div>
-      <fieldset class="inbox-items" aria-label="멘션별 답글 검토"><div id="inbox"><p>목록을 불러오는 중…</p></div></fieldset>
+    </section>
+
+    <section data-panel="settings" aria-label="답글 설정" hidden>
+      <div class="console-columns settings-columns">
+        <section class="console-card">
+          <div class="card-head"><div><h2>답글과 검색</h2><p>저장한 설정은 다음 초안부터 적용됩니다.</p></div><span id="settings-origin" class="state-pill" hidden></span></div>
+          <form id="reply-settings" class="card-body settings-form">
+            <fieldset id="settings-fields" disabled>
+              <label class="setting-field" for="reply-mode">답글 모드
+                <select id="reply-mode" name="replyMode">
+                  <option value="openai">OpenAI</option><option value="openrouter">OpenRouter</option>
+                  <option value="mechanical">고정 답변</option>
+                </select>
+              </label>
+              <label class="setting-field" for="openai-model" id="openai-field">OpenAI 모델
+                <input id="openai-model" name="openaiModel" maxlength="128" autocomplete="off" spellcheck="false" required>
+              </label>
+              <label class="setting-field" for="openrouter-model" id="openrouter-field" hidden>OpenRouter 모델
+                <input id="openrouter-model" name="openrouterModel" maxlength="161" autocomplete="off" spellcheck="false" required>
+              </label>
+              <label class="setting-field" for="fixed-text" id="fixed-field" hidden>고정 문구
+                <textarea id="fixed-text" name="fixedText" rows="3" maxlength="135" aria-describedby="fixed-note"></textarea>
+                <small id="fixed-note">비워 두면 입력에 따라 미리 정한 답변을 사용합니다.</small>
+              </label>
+              <div id="web-search-fields">
+                <label class="setting-field" for="web-search">웹 검색 제공자
+                  <select id="web-search" name="webSearch">
+                    <option value="auto">답글 모드에 맞춤</option><option value="openai">OpenAI 웹 검색</option>
+                    <option value="tavily">Tavily</option><option value="none">사용 안 함</option>
+                  </select>
+                </label>
+                <label class="check-label"><input type="checkbox" id="search-default" name="searchByDefault"> 미리보기와 수동 초안에 기본으로 검색 사용</label>
+              </div>
+              <p id="settings-note" class="note" aria-live="polite"></p>
+              <div class="controls form-footer">
+                <button class="primary" type="submit" id="save-settings">설정 저장</button>
+                <button type="button" id="reset-settings" disabled>서버 기본값 복원</button>
+              </div>
+            </fieldset>
+          </form>
+        </section>
+        <section class="console-card availability">
+          <div class="card-head"><div><h2>API 키 상태</h2><p>서버에 설정된 키를 확인합니다.</p></div></div>
+          <dl id="credential-status" class="status-list card-body">
+            <div><dt>OpenAI</dt><dd id="key-openai">확인 중</dd></div>
+            <div><dt>OpenRouter</dt><dd id="key-openrouter">확인 중</dd></div>
+            <div><dt>Tavily</dt><dd id="key-tavily">확인 중</dd></div>
+          </dl>
+        </section>
+      </div>
+    </section>
+
+    <section data-panel="accounts" aria-label="계정 및 수집" hidden>
+      <div class="console-columns">
+        <section class="console-card">
+          <div class="card-head"><div><h2>계정 연결</h2></div></div>
+          <div class="account-row">
+            <div><h3>Instagram</h3><p id="ig-status">설정 확인 중</p></div>
+            <span class="state-pill" id="ig-auto-status">자동 게시 확인 중</span>
+          </div>
+          <div class="account-row">
+            <div><h3>X</h3><p id="x-status">연결 확인 중</p></div>
+            <div class="controls">
+              <button id="connect-x" type="button" disabled>X 연결</button>
+              <button id="poll-x" type="button" disabled>멘션 가져오기</button>
+            </div>
+          </div>
+          <div class="account-row" id="chat-account" hidden>
+            <div><h3>X 테스트 DM</h3><p id="chat-status"></p></div>
+            <button id="poll-x-chat" type="button" disabled>테스트 DM 가져오기</button>
+          </div>
+        </section>
+        <section class="console-card">
+          <div class="card-head"><div><h2>수집</h2><p id="collection-status">일정 확인 중</p></div></div>
+          <div class="card-body">
+            <button id="run-collection" type="button" disabled>지금 수집하고 초안 만들기</button>
+            <p class="note" id="collection-last"></p>
+          </div>
+        </section>
+      </div>
     </section>
   </main>
 </body>

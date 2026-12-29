@@ -35,6 +35,7 @@ export function openStore(path, encryptionKey) {
   const prune = db.prepare("DELETE FROM inbox WHERE status != 'sending' AND received < ?");
   const getValue = db.prepare('SELECT value FROM settings WHERE key = ?');
   const setValue = db.prepare('INSERT INTO settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value');
+  const deleteValue = db.prepare('DELETE FROM settings WHERE key = ?');
 
   function ingest(items) {
     db.exec('BEGIN');
@@ -85,6 +86,14 @@ export function openStore(path, encryptionKey) {
     },
     saveCursor(account, value) {
       setValue.run(`x-cursor:${account}`, JSON.stringify(value));
+    },
+    loadReplySettings() {
+      const stored = getValue.get('reply-settings');
+      return stored ? JSON.parse(stored.value) : null;
+    },
+    saveReplySettings(value) {
+      if (value === null) deleteValue.run('reply-settings');
+      else setValue.run('reply-settings', JSON.stringify(value));
     },
     canSaveToken: Boolean(key),
     getToken() {

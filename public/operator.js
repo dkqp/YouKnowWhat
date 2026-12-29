@@ -4,6 +4,23 @@ const edits = new Map();
 const selected = new Set();
 const editors = new Map();
 let settings;
+let replyConfig;
+let settingsDirty = false;
+let inboxItems = [];
+
+const views = { inbox: '검토함', preview: '미리보기', settings: '답글 설정', accounts: '계정 및 수집' };
+function showView() {
+  const requested = window.location.hash.slice(1);
+  const active = Object.hasOwn(views, requested) ? requested : 'inbox';
+  get('#view-title').textContent = views[active];
+  for (const panel of document.querySelectorAll('[data-panel]')) panel.hidden = panel.dataset.panel !== active;
+  for (const link of document.querySelectorAll('[data-view]')) {
+    if (link.dataset.view === active) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  }
+}
+showView();
+window.addEventListener('hashchange', showView);
 
 async function api(path, body) {
   const options = body === undefined ? {} : {
@@ -50,35 +67,69 @@ async function act(button, callback, lock = [button]) {
 
 async function loadInbox() {
   const { items } = await api('/ops/inbox');
-  const inbox = get('#inbox');
+  inboxItems = items;
+  renderInbox();
+}
+
+const filters = [get('#platform-filter'), get('#status-filter')];
+const receivedDate = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'short', timeStyle: 'short' });
+for (const filter of filters) filter.addEventListener('change', renderInbox);
+
+function renderInbox() {
+  const inbox = get('#inbox-list');
+  const [platformFilter, statusFilter] = filters.map((filter) => filter.value);
+  const items = inboxItems.filter(({ platform, status }) => (platformFilter === 'all' || platformFilter === platform)
+    && (statusFilter === 'all' || statusFilter === status));
+  for (const status of ['new', 'ready', 'sent']) {
+    get(`#count-${status}`).textContent = inboxItems.filter((item) => item.status === status).length;
+  }
   editors.clear();
   inbox.replaceChildren();
-  if (items.length === 0) inbox.append(textNode('p', '아직 받은 멘션이나 테스트 DM이 없습니다.'));
+  if (items.length === 0) {
+    const empty = textNode('p', inboxItems.length ? '선택한 조건에 맞는 기록이 없습니다.' : '아직 받은 멘션이나 테스트 DM이 없습니다.');
+    empty.className = 'empty-state';
+    inbox.append(empty);
+  }
   for (const item of items) {
     const article = document.createElement('article');
+    article.className = 'inbox-entry';
     const chatTest = item.platform === 'xchat';
     const state = { new: '수신', ready: '검토 가능', ignored: '호출 문구 없음', sent: chatTest ? 'DM 보냄' : '게시됨',
       review: chatTest ? '발송 결과 확인 필요' : '게시 결과 확인 필요', sending: '처리 중' };
     const platform = { x: 'X', xchat: 'X 테스트 DM', instagram: 'Instagram' }[item.platform];
-    article.append(textNode('h3', `${platform} · ${state[item.status]}`));
+    const head = document.createElement('div');
+    head.className = 'entry-head';
+    const badge = textNode('span', state[item.status]);
+    badge.className = 'state-pill';
+    if (item.status === 'ready' || item.status === 'sent') badge.dataset.tone = 'green';
+    if (item.status === 'review') badge.dataset.tone = 'orange';
+    const received = textNode('time', receivedDate.format(item.received));
+    received.dateTime = new Date(item.received).toISOString();
+    head.append(textNode('h3', platform), badge, received);
+    article.append(head);
     const context = item.prompt || (item.platform === 'instagram' ? `멘션 ID ${item.comment || item.target}` : '');
-    article.append(textNode('p', context));
+    const prompt = textNode('p', context);
+    prompt.className = 'entry-prompt';
+    article.append(prompt);
     if (item.platform === 'x') {
       const source = textNode('a', 'X 원글 열기');
       source.href = `https://x.com/i/web/status/${item.target}`;
       source.target = '_blank';
       source.rel = 'noopener noreferrer';
       const paragraph = document.createElement('p');
+      paragraph.className = 'entry-detail';
       paragraph.append(source);
       article.append(paragraph);
     }
-    if (item.posted) article.append(textNode('p', `${chatTest ? 'DM' : '게시'} ID ${item.posted}`));
-    if (item.status === 'review') article.append(textNode('p', chatTest
-      ? 'X Chat의 테스트 대화에서 답장 도착 여부를 확인해 주세요.'
-      : '원글에서 게시 결과를 확인해 주세요. 이 앱은 같은 멘션에 다시 게시하지 않습니다.'));
+    if (item.posted || item.status === 'review') {
+      const detail = textNode('p', item.posted ? `${chatTest ? 'DM' : '게시'} ID ${item.posted}` :
+        chatTest ? 'X Chat의 테스트 대화에서 답장 도착 여부를 확인해 주세요.' : '원글에서 게시 결과를 확인해 주세요.');
+      detail.className = 'entry-detail';
+      article.append(detail);
+    }
     const endpoint = `/ops/inbox/${item.id}`;
     const actions = document.createElement('div');
-    actions.className = 'controls';
+    actions.className = 'controls entry-actions';
     const buttons = [];
     function addButton(label, callback, enabled = true) {
       const button = textNode('button', label);
@@ -87,15 +138,25 @@ async function loadInbox() {
       button.addEventListener('click', () => act(button, callback, buttons));
       buttons.push(button);
       actions.append(button);
+      return button;
     }
     if (['new', 'ready'].includes(item.status)) {
+      const search = document.createElement('input');
+      search.type = 'checkbox';
+      search.checked = replyConfig.searchByDefault;
       addButton(item.status === 'new' ? '원문 확인 및 초안 만들기' : '초안 다시 만들기', async () => {
-        const { draft, ignored } = await api(`${endpoint}/draft`, { search: get('#search').checked });
+        const { draft, ignored } = await api(`${endpoint}/draft`, { search: !chatTest && settings.search && search.checked });
         edits.delete(item.id);
         await loadInbox();
         if (ignored) return '봇을 먼저 멘션하는 호출 문구가 없어 건너뛰었습니다.';
         return draft ? '초안을 만들었습니다.' : '원문을 불러왔습니다. 답글을 직접 작성할 수 있습니다.';
       });
+      if (!chatTest && settings.search) {
+        const label = document.createElement('label');
+        label.className = 'check-label';
+        label.append(search, ' 웹 검색');
+        actions.append(label);
+      }
     }
     if (item.status === 'ready') {
       const canSend = chatTest ? settings.xChat.sendEnabled : settings.publish[item.platform];
@@ -110,6 +171,7 @@ async function loadInbox() {
       if (!chatTest && canSend) {
         editors.set(item.id, editor);
         const label = document.createElement('label');
+        label.className = 'check-label';
         const checkbox = document.createElement('input');
         checkbox.type = 'checkbox';
         checkbox.checked = selected.has(item.id);
@@ -122,7 +184,9 @@ async function loadInbox() {
         actions.append(label);
       }
       if (chatTest && !canSend) {
-        article.append(textNode('p', '이 DM 테스트의 범위는 초안 검토까지입니다.'));
+        const detail = textNode('p', '이 DM 테스트는 초안 검토까지 가능합니다.');
+        detail.className = 'entry-detail';
+        article.append(detail);
       } else {
         addButton(chatTest ? 'DM 답장 보내기' : '답글 게시', async () => {
           let error;
@@ -135,7 +199,9 @@ async function loadInbox() {
         }, canSend);
       }
     } else if (item.draft) {
-      article.append(textNode('p', item.draft));
+      const draft = textNode('p', item.draft);
+      draft.className = 'entry-prompt';
+      article.append(draft);
     }
     if (item.sources) {
       const sources = document.createElement('ul');
@@ -144,11 +210,12 @@ async function loadInbox() {
       article.append(sources);
     }
     addButton('기록 삭제', async () => {
+      if (!window.confirm('검토함에서 이 원문과 초안을 삭제할까요?')) return '';
       await api(`${endpoint}/delete`, {});
       edits.delete(item.id);
       await loadInbox();
       return '앱에 저장된 원문과 초안을 지웠습니다.';
-    }, item.status !== 'sending');
+    }, item.status !== 'sending').className = 'delete-button';
     article.append(actions);
     inbox.append(article);
   }
@@ -169,6 +236,7 @@ postSelected.addEventListener('click', async () => {
   const batch = [...selected].map((id) => ({ id, text: editors.get(id).value }));
   publishingBatch = true;
   get('.inbox-items').disabled = true;
+  for (const filter of filters) filter.disabled = true;
   updateSelection();
   message.textContent = `${batch.length}건 게시 중…`;
   let sent = 0;
@@ -190,6 +258,7 @@ postSelected.addEventListener('click', async () => {
   } finally {
     publishingBatch = false;
     get('.inbox-items').disabled = false;
+    for (const filter of filters) filter.disabled = false;
     updateSelection();
     message.textContent = `${batch.length}건 중 ${sent}건 게시했습니다. ${[...errors].join(' ')}`.trim();
   }
@@ -222,9 +291,16 @@ runCollection.addEventListener('click', () => act(runCollection, async () => {
   return collectionSummary(result);
 }));
 
-get('#preview').addEventListener('submit', (event) => {
+for (const example of document.querySelectorAll('[data-prompt]')) {
+  example.addEventListener('click', () => {
+    get('#prompt').value = example.dataset.prompt;
+    get('#prompt').focus();
+  });
+}
+
+get('#preview-form').addEventListener('submit', (event) => {
   event.preventDefault();
-  const button = event.currentTarget.querySelector('button');
+  const button = get('#make-preview');
   void act(button, async () => {
     const { draft } = await api('/ops/preview', { text: get('#prompt').value, search: get('#search').checked });
     get('#preview-reply').textContent = draft?.text ?? '모델을 연결하면 새 질문이나 주장으로 답글을 만들 수 있습니다.';
@@ -240,35 +316,108 @@ function collectionSummary(result) {
 }
 
 async function refresh() {
-  settings = await api('/ops/status');
+  const previous = replyConfig;
+  [settings, replyConfig] = await Promise.all([api('/ops/status'), api('/ops/reply-settings')]);
+  if (!settingsDirty) fillSettings();
   const modelProvider = settings.replyMode === 'openrouter' ? 'OpenRouter' : 'OpenAI API';
-  const replyStatus = settings.replyMode === 'mechanical' ? '미리 정한 답변' :
-    settings.model ? `Claude Agent SDK · ${modelProvider}` : `${modelProvider} 키 미설정 · 저장된 예시만 사용`;
-  const searchStatus = { openai: 'OpenAI', tavily: 'Tavily' }[settings.searchProvider] || '꺼짐';
-  get('#connections').textContent = [
-    `Instagram ${settings.instagram ? '환경값 설정됨' : '설정 전'}`,
-    `Instagram 자동 게시 ${settings.instagramAuto.enabled ? '켜짐' : '꺼짐'}`,
-    `X ${settings.x.account ? `@${settings.x.account} 연결됨` : '연결 전'}`,
-    `게시 허용 ${['instagram', 'x'].filter((name) => settings.publish[name]).map((name) => name === 'x' ? 'X' : 'Instagram').join(', ') || '꺼짐'}`,
-    `답글 ${replyStatus}`,
-    `웹 검색 ${searchStatus}`,
-  ].join(' · ');
+  const replyStatus = settings.replyMode === 'mechanical' ? '고정 답변' : settings.model
+    ? `${modelProvider} · ${settings.replyMode === 'openrouter' ? replyConfig.openrouterModel : replyConfig.openaiModel}`
+    : `${modelProvider} 키 미설정 · 저장된 예시만 사용`;
+  get('#preview-provider').textContent = replyStatus;
+  const channels = Object.entries(settings.publish).filter(([, enabled]) => enabled).map(([platform]) => platform === 'x' ? 'X' : 'Instagram');
+  setBadge('#publish-status', channels.length ? `게시 허용 · ${channels.join(', ')}` : '공개 게시 꺼짐', channels.length ? 'green' : 'neutral');
+  get('#ig-status').textContent = settings.instagram ? '수신 설정 완료' : '연결 전';
+  setBadge('#ig-auto-status', `자동 게시 ${settings.instagramAuto.enabled ? '켜짐' : '꺼짐'}`, settings.instagramAuto.enabled ? 'green' : 'neutral');
+  get('#x-status').textContent = settings.x.account ? `@${settings.x.account} 연결됨` : '연결 전';
   connect.disabled = !settings.x.configured;
   poll.disabled = !settings.x.account;
-  pollChat.hidden = !settings.xChat.configured;
+  get('#chat-account').hidden = !settings.xChat.configured;
+  get('#chat-status').textContent = settings.xChat.pinConfigured ? '테스트 대화 설정 완료' : '테스트 PIN 설정 필요';
   pollChat.disabled = !settings.xChat.pinConfigured;
-  get('#search').disabled = !settings.search;
-  if (!settings.search) get('#search').checked = false;
+  get('#make-preview').disabled = false;
+  const search = get('#search');
+  search.disabled = !settings.search;
+  if (!settings.search || previous?.searchByDefault !== replyConfig.searchByDefault || previous?.searchProvider !== replyConfig.searchProvider) {
+    search.checked = settings.search && replyConfig.searchByDefault;
+  }
   const { minutes, running, last } = settings.collection;
   runCollection.disabled = !minutes || running;
-  get('#collection-status').textContent = minutes
-    ? [
-      `${minutes}분마다 Instagram 웹훅 수신함과 X 멘션을 확인합니다.`,
-      running ? '지금 수집 중입니다.' : '',
-      last ? `최근 실행 ${new Date(last.finishedAt).toLocaleString('ko-KR')}. ${collectionSummary(last)}` : '',
-    ].filter(Boolean).join(' ')
-    : '예약 수집 꺼짐';
+  get('#collection-status').textContent = minutes ? `${minutes}분 간격 · 실행당 초안 최대 ${settings.collection.limit}건` : '예약 수집 꺼짐';
+  get('#collection-last').textContent = running ? '수집 중…' : last ? `최근 실행 ${receivedDate.format(Date.parse(last.finishedAt))}. ${collectionSummary(last)}` : '';
   await loadInbox();
+}
+
+function setBadge(selector, label, tone) {
+  const badge = get(selector);
+  badge.textContent = label;
+  badge.dataset.tone = tone;
+}
+
+const replyForm = get('#reply-settings');
+const mode = get('#reply-mode');
+const webSearch = get('#web-search');
+const defaultSearch = get('#search-default');
+const reset = get('#reset-settings');
+
+function updateSettingsFields() {
+  const selectedMode = mode.value;
+  get('#openai-field').hidden = selectedMode !== 'openai';
+  get('#openrouter-field').hidden = selectedMode !== 'openrouter';
+  get('#fixed-field').hidden = selectedMode !== 'mechanical';
+  get('#openai-model').disabled = selectedMode !== 'openai';
+  get('#openrouter-model').disabled = selectedMode !== 'openrouter';
+  get('#web-search-fields').hidden = selectedMode === 'mechanical';
+  const provider = webSearch.value === 'auto' ? selectedMode === 'openrouter' ? 'tavily' : 'openai' : webSearch.value;
+  defaultSearch.disabled = selectedMode === 'mechanical' || provider === 'none';
+  const missingModel = selectedMode !== 'mechanical' && !replyConfig.available[selectedMode];
+  const missingSearch = selectedMode !== 'mechanical' && provider !== 'none' && !replyConfig.available[provider];
+  get('#settings-note').textContent = missingModel ? '선택한 모델의 API 키가 필요합니다. 연결될 때까지 저장된 예시를 사용할 수 있습니다.' :
+    missingSearch ? '선택한 검색 제공자의 키가 필요합니다.' : '';
+}
+
+function fillSettings() {
+  for (const field of ['replyMode', 'openaiModel', 'openrouterModel', 'fixedText', 'webSearch']) {
+    replyForm.elements[field].value = replyConfig[field];
+  }
+  defaultSearch.checked = replyConfig.searchByDefault;
+  get('#settings-fields').disabled = false;
+  reset.disabled = !replyConfig.saved;
+  get('#settings-origin').hidden = false;
+  setBadge('#settings-origin', replyConfig.saved ? '저장된 설정' : '서버 기본값', replyConfig.saved ? 'green' : 'neutral');
+  for (const provider of ['openai', 'openrouter', 'tavily']) {
+    const status = get(`#key-${provider}`);
+    status.className = 'state-pill';
+    setBadge(`#key-${provider}`, replyConfig.available[provider] ? '키 설정됨' : '키 필요', replyConfig.available[provider] ? 'green' : 'orange');
+  }
+  updateSettingsFields();
+}
+
+replyForm.addEventListener('input', () => {
+  settingsDirty = true;
+  updateSettingsFields();
+});
+replyForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  const values = Object.fromEntries(new FormData(replyForm));
+  values.searchByDefault = defaultSearch.checked;
+  void applySettings(values);
+});
+reset.addEventListener('click', () => void applySettings({ reset: true }));
+
+async function applySettings(values) {
+  const fields = get('#settings-fields');
+  fields.disabled = true;
+  message.textContent = '설정 저장 중…';
+  try {
+    await api('/ops/reply-settings', values);
+    settingsDirty = false;
+    await refresh();
+    message.textContent = values.reset ? '서버 기본값을 복원했습니다.' : '답글 설정을 저장했습니다.';
+  } catch (error) {
+    message.textContent = error.message;
+  } finally {
+    fields.disabled = false;
+  }
 }
 
 try {

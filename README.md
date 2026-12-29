@@ -24,7 +24,7 @@ Run `npm start` and open `http://localhost:8788/operator`. The built-in examples
 | `/privacy` | Privacy policy |
 | `/terms` | Terms of use |
 | `/data-deletion` | Data deletion instructions |
-| `/operator` | Account setup, collection status, draft review, and publishing |
+| `/operator` | Filtered review inbox, reply previews, reply settings, and account controls |
 | `/webhooks/instagram` | Meta webhook verification and Instagram mention notifications |
 | `/auth/x/callback` | X OAuth 2.0 PKCE callback |
 | `/healthz` | Health check |
@@ -64,7 +64,7 @@ To test a single saved Instagram comment, set `IG_AUTO_PUBLISH_TEST_COMMENT_ID` 
 
 ## Reply and search providers
 
-Set `REPLY_MODE` in `.env` and restart the app. The selection applies to previews and drafts, including scheduled drafts. Publishing still follows the settings above.
+Open **답글 설정** (Reply settings) at `/operator#settings` to change the reply mode, model, fixed message, search provider or manual search default. Changes are saved in SQLite and apply to new drafts immediately. **서버 기본값 복원** (Restore server defaults) removes the overrides and uses `.env` again. Store API keys in the server environment. Publishing and scheduling use the server settings above.
 
 | Mode | Drafts | Default web search |
 | --- | --- | --- |
