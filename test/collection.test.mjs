@@ -162,10 +162,14 @@ test('one collection checks X and drains Instagram, then operator explicitly pub
   let attempts = 0;
   const posts = [];
   const draftInputs = [];
+  const instagramProof = createHmac('sha256', env.META_APP_SECRET).update(env.IG_ACCESS_TOKEN).digest('hex');
 
   const fetcher = async (address, options) => {
     const url = new URL(address);
-    if (url.pathname === '/v26.0/300') return Response.json({ mentioned_comment: { text: '@test 코알라 질문' } });
+    if (url.pathname === '/v26.0/300') {
+      assert.equal(url.searchParams.get('appsecret_proof'), instagramProof);
+      return Response.json({ mentioned_comment: { text: '@test 코알라 질문' } });
+    }
     if (url.pathname === '/2/users/600/mentions') {
       reads++;
       if (reads === 1) return Response.json({ meta: { newest_id: '610' } });
@@ -175,6 +179,7 @@ test('one collection checks X and drains Instagram, then operator explicitly pub
     }
     if (url.pathname === '/2/tweets' || url.pathname === '/v26.0/300/mentions') {
       assert.equal(options.method, 'POST');
+      if (url.hostname === 'graph.facebook.com') assert.equal(options.body.get('appsecret_proof'), instagramProof);
       posts.push(options.body);
       return Response.json(url.hostname === 'api.x.com' ? { data: { id: '900' } } : { id: '901' });
     }
