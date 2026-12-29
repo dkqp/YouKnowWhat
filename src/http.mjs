@@ -57,7 +57,8 @@ export async function apiJson(url, options, provider, fetcher = fetch) {
     const code = problem?.error?.code ?? problem?.code;
     const problemType = typeof problem?.type === 'string' ? problem.type : '';
     if (response.status === 402 || (provider === 'Tavily' && response.status === 432)
-      || ['insufficient_quota', 'billing_hard_limit_reached', 'payment_required'].includes(code)
+      || ['insufficient_quota', 'billing_hard_limit_reached', 'payment_required', 'organization_spend_limit_exceeded',
+        'project_spend_limit_exceeded', 'api_key_spend_limit_exceeded'].includes(code)
       || (/^X\b/.test(provider) && (problem?.title === 'CreditsDepleted' || /\/(credits-depleted|usage-capped)$/.test(problemType)))) {
       throw new ServiceLimitError(provider, 'credits');
     }

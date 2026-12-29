@@ -26,7 +26,10 @@ def quota_exhausted(exc):
     body = getattr(exc, "body", None)
     problem = body.get("error", body) if isinstance(body, dict) else {}
     code = getattr(exc, "code", None) or (problem.get("code") if isinstance(problem, dict) else None)
-    return getattr(exc, "status_code", None) == 402 or code in ("insufficient_quota", "billing_hard_limit_reached", "payment_required")
+    return getattr(exc, "status_code", None) == 402 or code in (
+        "insufficient_quota", "billing_hard_limit_reached", "payment_required",
+        "organization_spend_limit_exceeded", "project_spend_limit_exceeded", "api_key_spend_limit_exceeded",
+    )
 
 
 def report_quota():
