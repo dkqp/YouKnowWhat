@@ -62,6 +62,8 @@ To publish later, open **계정 및 수집 → 공개 게시** (Accounts and col
 
 Instagram automatic replies default to off. With `IG_ALLOW_PUBLISH=true`, `IG_AUTO_PUBLISH=true`, scheduled collection enabled, and the Instagram public publishing switch on, the app can send a generated reply in the same run to a comment mention received after the current process started. The UI publishing switch alone enables manual publishing. Caption mentions and drafts outside that window stay available for review. An uncertain send is marked for review and the scheduler does not send that item again.
 
+Under **계정 및 수집 → Instagram 자동화** (Accounts and collection → Instagram automation), the operator can save a separate Instagram schedule, choose draft-only or automatic posting, and decide whether each automated draft should use web search. Saving this section takes over Instagram handling from the combined environment-driven schedule. Automatic posting requires the Instagram public publishing switch and is limited to comment mentions received after that mode was enabled. Drafts already awaiting review stay in the inbox. Instagram publishing can include up to two stored source URLs when they fit in the 400-character reply. The operator can override the link preference for a reviewed draft.
+
 To test a single saved Instagram comment, set `IG_AUTO_PUBLISH_TEST_COMMENT_ID` to its numeric comment ID. Keep `IG_ALLOW_PUBLISH` and `IG_AUTO_PUBLISH` off. In the authenticated operator API, send an empty JSON object to `POST /ops/inbox/<item-id>/auto-publish-test`. The route sends only the saved draft for the configured comment, and the test setting suppresses scheduled automatic posting. Remove the test setting after verification.
 
 ## Reply and search providers
@@ -76,7 +78,7 @@ Open **답글 설정** (Reply settings) at `/operator#settings` to change the re
 
 The app stays with the selected model provider. Model drafting runs with SDK tools and session persistence disabled. [Claude Agent SDK options](https://code.claude.com/docs/en/agent-sdk/typescript) · [LiteLLM Messages](https://docs.litellm.ai/docs/anthropic_unified) · [OpenRouter Claude Code setup](https://openrouter.ai/docs/cookbook/coding-agents/claude-code-integration)
 
-For previews and manual redrafting of public mentions, select **웹 검색 사용** (Use web search) to supply source notes and show the links in the operator screen. Set `WEB_SEARCH_PROVIDER` to `openai`, `tavily`, or `none` to override the default. For Tavily, set `TAVILY_API_KEY` or mount a secret file and point `TAVILY_API_KEY_FILE` to it. Scheduled drafts and X Chat tests skip search. Mechanical mode makes no model or search requests. [OpenAI web search](https://developers.openai.com/api/docs/guides/tools-web-search) · [Tavily Search API](https://docs.tavily.com/documentation/api-reference/endpoint/search)
+For previews and manual redrafting of public mentions, select **웹 검색 사용** (Use web search) to supply source notes and show the links in the operator screen. Set `WEB_SEARCH_PROVIDER` to `openai`, `tavily`, or `none` to override the default. For Tavily, set `TAVILY_API_KEY` or mount a secret file and point `TAVILY_API_KEY_FILE` to it. Instagram preferences control search for automated Instagram drafts. The combined environment schedule and X Chat tests skip search. Mechanical mode makes no model or search requests. [OpenAI web search](https://developers.openai.com/api/docs/guides/tools-web-search) · [Tavily Search API](https://docs.tavily.com/documentation/api-reference/endpoint/search)
 
 ## Hosting and tests
 

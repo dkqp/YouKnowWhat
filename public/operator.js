@@ -1,12 +1,14 @@
 const get = (selector) => document.querySelector(selector);
 const message = get('#message');
 const edits = new Map();
+const sourceChoices = new Map();
 const selected = new Set();
 const editors = new Map();
 const publishNames = { instagram: 'Instagram', x: 'X' };
 let settings;
 let replyConfig;
 let settingsDirty = false;
+let automationDirty = false;
 let inboxItems = [];
 let savingPublishing = false;
 
@@ -96,6 +98,7 @@ function renderInbox() {
     const article = document.createElement('article');
     article.className = 'inbox-entry';
     const chatTest = item.platform === 'xchat';
+    const sources = item.sources ? JSON.parse(item.sources) : [];
     const state = { new: '수신', ready: '검토 가능', ignored: '호출 문구 없음', sent: chatTest ? 'DM 보냄' : '게시됨',
       review: chatTest ? '발송 결과 확인 필요' : '게시 결과 확인 필요', sending: '처리 중' };
     const platform = { x: 'X', xchat: 'X 테스트 DM', instagram: 'Instagram' }[item.platform];
@@ -170,8 +173,19 @@ function renderInbox() {
       editor.readOnly = chatTest && !canSend;
       editor.addEventListener('input', () => edits.set(item.id, editor.value));
       article.append(editor);
+      let sourceToggle;
+      if (item.platform === 'instagram' && canSend && sources.length) {
+        sourceToggle = document.createElement('input');
+        sourceToggle.type = 'checkbox';
+        sourceToggle.checked = sourceChoices.get(item.id) ?? settings.instagramAutomation.includeSources;
+        sourceToggle.addEventListener('change', () => sourceChoices.set(item.id, sourceToggle.checked));
+        const label = document.createElement('label');
+        label.className = 'check-label';
+        label.append(sourceToggle, ' 출처 링크 포함');
+        actions.append(label);
+      }
       if (!chatTest && canSend) {
-        editors.set(item.id, editor);
+        editors.set(item.id, { editor, sourceToggle });
         const label = document.createElement('label');
         label.className = 'check-label';
         const checkbox = document.createElement('input');
@@ -192,9 +206,9 @@ function renderInbox() {
       } else {
         addButton(chatTest ? 'DM 답장 보내기' : '답글 게시', async () => {
           let error;
-          try { await api(`${endpoint}/publish`, { text: editor.value }); }
+          try { await api(`${endpoint}/publish`, { text: editor.value, includeSources: sourceToggle?.checked ?? false }); }
           catch (result) { error = result; }
-          if (!error) edits.delete(item.id);
+          if (!error) { edits.delete(item.id); sourceChoices.delete(item.id); }
           await loadInbox();
           if (error) throw error;
           return chatTest ? '테스트 대화에 DM 답장을 보냈습니다.' : '답글이 게시됐습니다.';
@@ -205,16 +219,17 @@ function renderInbox() {
       draft.className = 'entry-prompt';
       article.append(draft);
     }
-    if (item.sources) {
-      const sources = document.createElement('ul');
-      sources.className = 'sources';
-      sourcesList(sources, JSON.parse(item.sources));
-      article.append(sources);
+    if (sources.length) {
+      const list = document.createElement('ul');
+      list.className = 'sources';
+      sourcesList(list, sources);
+      article.append(list);
     }
     addButton('기록 삭제', async () => {
       if (!window.confirm('검토함에서 이 원문과 초안을 삭제할까요?')) return '';
       await api(`${endpoint}/delete`, {});
       edits.delete(item.id);
+      sourceChoices.delete(item.id);
       await loadInbox();
       return '앱에 저장된 원문과 초안을 지웠습니다.';
     }, item.status !== 'sending').className = 'delete-button';
@@ -235,7 +250,10 @@ function updateSelection() {
 
 postSelected.addEventListener('click', async () => {
   if (publishingBatch || !selected.size) return;
-  const batch = [...selected].map((id) => ({ id, text: editors.get(id).value }));
+  const batch = [...selected].map((id) => {
+    const { editor, sourceToggle } = editors.get(id);
+    return { id, text: editor.value, includeSources: sourceToggle?.checked ?? false };
+  });
   publishingBatch = true;
   get('.inbox-items').disabled = true;
   for (const filter of filters) filter.disabled = true;
@@ -244,10 +262,11 @@ postSelected.addEventListener('click', async () => {
   let sent = 0;
   const errors = new Set();
   try {
-    for (const { id, text } of batch) {
+    for (const { id, text, includeSources } of batch) {
       try {
-        await api(`/ops/inbox/${id}/publish`, { text });
+        await api(`/ops/inbox/${id}/publish`, { text, includeSources });
         edits.delete(id);
+        sourceChoices.delete(id);
         selected.delete(id);
         sent++;
       } catch (error) {
@@ -361,6 +380,7 @@ async function refresh() {
     : `${modelProvider} 키 미설정 · 저장된 예시만 사용`;
   get('#preview-provider').textContent = replyStatus;
   renderPublishing();
+  renderInstagramAutomation(replyStatus);
   get('#ig-status').textContent = settings.instagram ? '수신 설정 완료' : '연결 전';
   setBadge('#ig-auto-status', `자동 게시 ${settings.instagramAuto.enabled ? '켜짐' : '꺼짐'}`, settings.instagramAuto.enabled ? 'green' : 'neutral');
   get('#x-status').textContent = settings.x.account ? `@${settings.x.account} 연결됨` :
@@ -394,6 +414,69 @@ const mode = get('#reply-mode');
 const webSearch = get('#web-search');
 const defaultSearch = get('#search-default');
 const reset = get('#reset-settings');
+
+const automationForm = get('#ig-automation-form');
+const automationMode = get('#ig-automation-mode');
+const automationMinutes = get('#ig-automation-minutes');
+const automationSearch = get('#ig-automation-search');
+const automationSources = get('#ig-automation-sources');
+
+function updateAutomationFields() {
+  const currentMode = automationMode.value;
+  const manual = currentMode === 'manual';
+  automationMinutes.disabled = manual;
+  automationSearch.disabled = manual;
+  const canPublish = settings.publish.instagram && !settings.instagramAuto.testConfigured;
+  automationMode.querySelector('option[value="publish"]').disabled = !canPublish && currentMode !== 'publish';
+  let note = '';
+  if (currentMode === 'publish') {
+    note = canPublish ? '자동 게시를 켠 뒤 들어온 새 댓글 멘션에 답글을 답니다.' : 'Instagram 공개 게시가 꺼져 자동 발송이 중지돼 있습니다.';
+  } else if (currentMode === 'draft') note = '초안을 검토함에 넣으면 운영자가 게시할 수 있습니다.';
+  else if (!settings.publish.instagram) note = '자동 게시 방식을 선택하려면 Instagram 공개 게시를 먼저 켜 주세요.';
+  if (!manual && automationSearch.checked && !settings.search) note += ' 답글 설정에서 이용 가능한 웹 검색 제공자를 선택해 주세요.';
+  get('#ig-automation-note').textContent = note.trim();
+}
+
+function renderInstagramAutomation(model) {
+  const current = settings.instagramAutomation;
+  if (!automationDirty) {
+    automationMode.value = current.mode;
+    automationMinutes.value = current.minutes;
+    automationSearch.checked = current.search;
+    automationSources.checked = current.includeSources;
+  }
+  get('#ig-automation-fields').disabled = false;
+  const state = settings.instagramAuto.enabled ? '자동 게시 켜짐' :
+    current.collection.minutes ? '자동 초안 켜짐' : '자동화 꺼짐';
+  get('#ig-automation-summary').textContent = `${state} · ${model}`;
+  const last = current.collection.last;
+  get('#ig-automation-last').textContent = last
+    ? `최근 실행 ${receivedDate.format(Date.parse(last.finishedAt))} · 초안 ${last.drafts}건 · 게시 ${last.instagramPublished}건 ${last.errors.join(' ')}`.trim() : '';
+  updateAutomationFields();
+}
+
+automationForm.addEventListener('input', () => {
+  automationDirty = true;
+  updateAutomationFields();
+});
+automationForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const fields = get('#ig-automation-fields');
+  const values = { mode: automationMode.value, minutes: Number(automationMinutes.value),
+    search: automationSearch.checked, includeSources: automationSources.checked };
+  fields.disabled = true;
+  message.textContent = 'Instagram 설정 저장 중…';
+  try {
+    await api('/ops/instagram-automation', values);
+    automationDirty = false;
+    await refresh();
+    message.textContent = 'Instagram 설정을 저장했습니다.';
+  } catch (error) {
+    message.textContent = error.message;
+  } finally {
+    fields.disabled = false;
+  }
+});
 
 function updateSettingsFields() {
   const selectedMode = mode.value;

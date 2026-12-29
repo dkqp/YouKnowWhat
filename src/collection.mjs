@@ -8,7 +8,8 @@ export function collectionSettings(env) {
   return { minutes, limit };
 }
 
-export function createCollection({ minutes, limit, store, pollX, preparePrompt, busyItems, getDraftBatch, publishDraft }) {
+export function createCollection({ minutes, limit, store, pollX, preparePrompt, busyItems, getDraftBatch, publishDraft,
+  getMinutes = () => minutes, pending = (now, capacity) => store.pending(now, capacity) }) {
   let running = false;
   let last = null;
 
@@ -17,7 +18,7 @@ export function createCollection({ minutes, limit, store, pollX, preparePrompt, 
   }
 
   async function collect() {
-    if (!minutes) throw new HttpError(409, '예약 수집을 설정해 주세요.');
+    if (!getMinutes()) throw new HttpError(409, '예약 수집을 설정해 주세요.');
     if (running) throw new HttpError(409, '이미 멘션을 수집하고 있습니다.');
     const draftBatch = getDraftBatch();
     running = true;
@@ -40,7 +41,7 @@ export function createCollection({ minutes, limit, store, pollX, preparePrompt, 
         result.errors.push(report(error, 'X 멘션을 가져오지 못했습니다.'));
       }
 
-      for (const item of draftBatch ? store.pending(Date.now(), limit + busyItems.size) : []) {
+      for (const item of draftBatch ? pending(Date.now(), limit + busyItems.size) : []) {
         if (batch.length >= limit) break;
         if (busyItems.has(item.id)) continue;
         busyItems.add(item.id);
@@ -86,5 +87,5 @@ export function createCollection({ minutes, limit, store, pollX, preparePrompt, 
     return last;
   }
 
-  return { collect, status: () => ({ minutes, limit, running, last }) };
+  return { collect, status: () => ({ minutes: getMinutes(), limit, running, last }) };
 }

@@ -160,6 +160,32 @@
           </div>
         </div>
       </section>
+      <section class="console-card publish-card">
+        <div class="card-head"><div><h2>Instagram 자동화</h2><p id="ig-automation-summary">설정 확인 중</p></div></div>
+        <form class="card-body settings-form" id="ig-automation-form">
+          <fieldset id="ig-automation-fields" disabled>
+            <div class="automation-fields">
+              <label class="setting-field" for="ig-automation-mode">처리 방식
+                <select id="ig-automation-mode">
+                  <option value="manual">수동 검토</option>
+                  <option value="draft">자동으로 초안 만들기</option>
+                  <option value="publish">자동으로 초안 만들고 게시</option>
+                </select>
+              </label>
+              <label class="setting-field" for="ig-automation-minutes">실행 간격(분)
+                <input type="number" id="ig-automation-minutes" min="1" max="60" required>
+              </label>
+            </div>
+            <div class="automation-options">
+              <label class="check-label"><input type="checkbox" id="ig-automation-search"> 자동 초안에 웹 검색 사용</label>
+              <label class="check-label"><input type="checkbox" id="ig-automation-sources"> Instagram 답글에 출처 링크 포함 기본값</label>
+            </div>
+            <p id="ig-automation-note" class="note" aria-live="polite"></p>
+            <p id="ig-automation-last" class="note"></p>
+            <div class="controls form-footer"><button class="primary" type="submit">Instagram 설정 저장</button></div>
+          </fieldset>
+        </form>
+      </section>
       <div class="console-columns">
         <section class="console-card">
           <div class="card-head"><div><h2>계정 연결</h2></div></div>

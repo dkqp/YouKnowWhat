@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { buildApp } from '../src/server.mjs';
 import { openStore } from '../src/store.mjs';
 
-async function instagramOperator(t, config) {
+async function instagramOperator(t, config, externalFetch = null) {
   const env = {
     DB_PATH: ':memory:', PUBLIC_ORIGIN: 'https://bot.example.test', CONTACT_EMAIL: 'operator@example.test',
     OPERATOR_PASSWORD: 'mock-password-long', IG_ACCOUNT_ID: '300', IG_HANDLE: 'test',
@@ -18,6 +18,7 @@ async function instagramOperator(t, config) {
   const proof = createHmac('sha256', env.META_APP_SECRET).update(env.IG_ACCESS_TOKEN).digest('hex');
   const { server } = buildApp(env, async (address, options) => {
     const url = new URL(address);
+    if (externalFetch && url.origin !== 'https://graph.facebook.com') return externalFetch(url, options);
     assert.equal(url.origin, 'https://graph.facebook.com');
     if (options.method === 'POST') {
       assert.equal(url.pathname, '/v26.0/300/mentions');
@@ -124,4 +125,52 @@ test('the operator can persist each public publishing switch without activating 
   const restricted = await instagramOperator(t, { ...config, X_ALLOW_OPERATOR_PUBLISH: 'false' });
   assert.deepEqual((await status(restricted.request)).publish, { instagram: false, x: false });
   assert.equal((await restricted.request(path, { platform: 'x', enabled: true })).status, 409);
+});
+
+test('Instagram UI automation drafts first, then publishes only subsequent comments with requested sources', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: new Date('2026-01-01T00:00:00Z') });
+  let searches = 0;
+  const { request, notify, inbox, sent } = await instagramOperator(t, {
+    IG_ALLOW_OPERATOR_PUBLISH: 'true', WEB_SEARCH_PROVIDER: 'tavily', TAVILY_API_KEY: 'fixture',
+  }, async (url) => {
+    assert.equal(url.href, 'https://api.tavily.com/search');
+    searches++;
+    return Response.json({ results: [{ title: 'Reference', url: 'https://research.example.test/article?utm_source=openai#results', content: 'Evidence.' }] });
+  });
+  const endpoint = '/ops/instagram-automation';
+  const settings = { mode: 'draft', minutes: 1, search: true, includeSources: true };
+  assert.equal((await request(endpoint, { ...settings, mode: 'publish' })).status, 409);
+  assert.equal((await request(endpoint, settings, { Authorization: '' })).status, 401);
+  const status = async () => (await (await request('/ops/status')).json());
+  async function advanceSchedule() {
+    const previous = (await status()).instagramAutomation.collection.last?.finishedAt;
+    t.mock.timers.tick(60000);
+    for (let attempt = 0; attempt < 30; attempt++) {
+      const { last } = (await status()).instagramAutomation.collection;
+      if (last && last.finishedAt !== previous) return last;
+    }
+    assert.fail('No Instagram automation run completed');
+  }
+  await notify([{ media_id: '400', comment_id: '499' }]);
+  assert.equal((await request(endpoint, settings)).status, 200);
+  assert.equal((await advanceSchedule()).drafts, 1);
+  assert.equal(searches, 1);
+  assert.equal((await inbox())[0].status, 'ready');
+  assert.deepEqual(sent, []);
+  await notify([{ media_id: '400', comment_id: '501' }]);
+  assert.equal((await request('/ops/publishing', { platform: 'instagram', enabled: true })).status, 200);
+  assert.equal((await request(endpoint, { ...settings, mode: 'publish' })).status, 200);
+  t.mock.timers.tick(1);
+  await notify([{ media_id: '400', comment_id: '503' }, { media_id: '401' }]);
+  const result = await advanceSchedule();
+  assert.equal(result.drafts, 3);
+  assert.equal(result.instagramPublished, 1);
+  assert.deepEqual(sent, [{ comment: '503', text: '초안 테스트 질문\n\nhttps://research.example.test/article#results' }]);
+  assert.equal(searches, 4);
+  assert.equal((await status()).collection.minutes, 0);
+  assert.equal((await request('/ops/inbox/ig:300:c:499/publish', { text: '검토한 답글', includeSources: false })).status, 200);
+  assert.deepEqual(sent.at(-1), { comment: '499', text: '검토한 답글' });
+  assert.equal((await request(endpoint, { ...settings, mode: 'manual' })).status, 200);
+  assert.equal((await status()).instagramAuto.enabled, false);
+  assert.equal((await status()).instagramAutomation.collection.minutes, 0);
 });
