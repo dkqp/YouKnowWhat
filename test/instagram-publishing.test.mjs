@@ -84,4 +84,42 @@ test('scheduled Instagram automation leaves old and caption drafts for review an
   await notify(events);
   assert.equal((await run()).instagramPublished, 0);
   assert.deepEqual(sent.map(item => item.comment), ['501', '502']);
+  assert.equal((await request('/ops/publishing', { platform: 'instagram', enabled: false })).status, 200);
+  await notify([{ media_id: '400', comment_id: '503' }]);
+  const after = await run();
+  assert.equal(after.drafts, 1);
+  assert.equal(after.instagramPublished, 0);
+  assert.deepEqual(sent.map(item => item.comment), ['501', '502']);
+});
+
+test('the operator can persist each public publishing switch without activating automatic replies', async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), 'ykw-publishing-controls-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const config = { DB_PATH: join(folder, 'app.sqlite'), MENTION_INTERVAL_MINUTES: '15',
+    IG_ALLOW_OPERATOR_PUBLISH: 'true', X_ALLOW_OPERATOR_PUBLISH: 'true', IG_AUTO_PUBLISH: 'true' };
+  const { request, notify, sent } = await instagramOperator(t, config);
+  const path = '/ops/publishing';
+  const instagramOn = { platform: 'instagram', enabled: true };
+  const status = async (send = request) => (await send('/ops/status')).json();
+  assert.deepEqual((await status()).publish, { instagram: false, x: false });
+  assert.deepEqual((await status()).publishControls, { instagram: true, x: true });
+  assert.equal((await request(path, instagramOn, { Authorization: '' })).status, 401);
+  assert.equal((await request(path, instagramOn, { Origin: 'https://other.example.test' })).status, 403);
+  assert.equal((await request(path, { platform: 'xchat', enabled: true })).status, 400);
+  await notify([{ media_id: '400', comment_id: '501' }]);
+  assert.equal((await request(path, instagramOn)).status, 200);
+  assert.deepEqual((await status()).publish, { instagram: true, x: false });
+  assert.equal((await status()).instagramAuto.enabled, false);
+  const collected = await (await request('/ops/collection/run', {})).json();
+  assert.equal(collected.drafts, 1);
+  assert.deepEqual(sent, []);
+  assert.equal((await request('/ops/inbox/ig:300:c:501/publish', { text: '검토한 답글' })).status, 200);
+  assert.deepEqual(sent, [{ comment: '501', text: '검토한 답글' }]);
+  assert.equal((await request(path, { platform: 'x', enabled: true })).status, 200);
+  assert.equal((await request(path, { platform: 'instagram', enabled: false })).status, 200);
+  const restarted = await instagramOperator(t, config);
+  assert.deepEqual((await status(restarted.request)).publish, { instagram: false, x: true });
+  const restricted = await instagramOperator(t, { ...config, X_ALLOW_OPERATOR_PUBLISH: 'false' });
+  assert.deepEqual((await status(restricted.request)).publish, { instagram: false, x: false });
+  assert.equal((await restricted.request(path, { platform: 'x', enabled: true })).status, 409);
 });

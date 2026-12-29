@@ -3,10 +3,12 @@ const message = get('#message');
 const edits = new Map();
 const selected = new Set();
 const editors = new Map();
+const publishNames = { instagram: 'Instagram', x: 'X' };
 let settings;
 let replyConfig;
 let settingsDirty = false;
 let inboxItems = [];
+let savingPublishing = false;
 
 const views = { inbox: '검토함', preview: '미리보기', settings: '답글 설정', accounts: '계정 및 수집' };
 function showView() {
@@ -315,6 +317,40 @@ function collectionSummary(result) {
   return [x, `초안 ${result.drafts}건을 만들었습니다.`, auto, result.more ? 'X 조회가 다음 실행에서 이어집니다.' : '', ...result.errors].filter(Boolean).join(' ');
 }
 
+function renderPublishing() {
+  const enabled = Object.keys(publishNames).filter((platform) => settings.publish[platform]);
+  setBadge('#publish-status', enabled.length ? `게시 허용 · ${enabled.map((platform) => publishNames[platform]).join(', ')}` : '공개 게시 꺼짐', enabled.length ? 'green' : 'neutral');
+  for (const platform of Object.keys(publishNames)) {
+    const toggle = get(`#publish-${platform}`);
+    const allowed = settings.publishControls[platform];
+    toggle.checked = settings.publish[platform];
+    toggle.disabled = savingPublishing || !allowed;
+    setBadge(`#publish-state-${platform}`, toggle.checked ? '켜짐' : '꺼짐', toggle.checked ? 'green' : 'neutral');
+    const note = get(`#publish-note-${platform}`);
+    note.hidden = allowed;
+    note.textContent = allowed ? '' : '서버에서 게시 권한을 먼저 열어야 합니다.';
+  }
+}
+
+for (const [platform, name] of Object.entries(publishNames)) {
+  get(`#publish-${platform}`).addEventListener('change', async (event) => {
+    const enabled = event.currentTarget.checked;
+    savingPublishing = true;
+    for (const id of Object.keys(publishNames)) get(`#publish-${id}`).disabled = true;
+    message.textContent = '게시 설정 저장 중…';
+    try {
+      await api('/ops/publishing', { platform, enabled });
+      await refresh();
+      message.textContent = `${name} 공개 게시를 ${enabled ? '켰습니다.' : '껐습니다.'}`;
+    } catch (error) {
+      message.textContent = error.message;
+    } finally {
+      savingPublishing = false;
+      renderPublishing();
+    }
+  });
+}
+
 async function refresh() {
   const previous = replyConfig;
   [settings, replyConfig] = await Promise.all([api('/ops/status'), api('/ops/reply-settings')]);
@@ -324,8 +360,7 @@ async function refresh() {
     ? `${modelProvider} · ${settings.replyMode === 'openrouter' ? replyConfig.openrouterModel : replyConfig.openaiModel}`
     : `${modelProvider} 키 미설정 · 저장된 예시만 사용`;
   get('#preview-provider').textContent = replyStatus;
-  const channels = Object.entries(settings.publish).filter(([, enabled]) => enabled).map(([platform]) => platform === 'x' ? 'X' : 'Instagram');
-  setBadge('#publish-status', channels.length ? `게시 허용 · ${channels.join(', ')}` : '공개 게시 꺼짐', channels.length ? 'green' : 'neutral');
+  renderPublishing();
   get('#ig-status').textContent = settings.instagram ? '수신 설정 완료' : '연결 전';
   setBadge('#ig-auto-status', `자동 게시 ${settings.instagramAuto.enabled ? '켜짐' : '꺼짐'}`, settings.instagramAuto.enabled ? 'green' : 'neutral');
   get('#x-status').textContent = settings.x.account ? `@${settings.x.account} 연결됨` : '연결 전';

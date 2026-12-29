@@ -23,7 +23,7 @@
     <header class="console-header">
       <div><p class="console-label">운영 콘솔</p><h1 id="view-title">검토함</h1></div>
       <div class="controls">
-        <span id="publish-status" class="state-pill">게시 상태 확인 중</span>
+        <a href="#accounts" id="publish-status" class="state-pill publish-status-link">게시 상태 확인 중</a>
         <button id="reload" type="button">새로고침</button>
       </div>
     </header>
@@ -141,6 +141,25 @@
     </section>
 
     <section data-panel="accounts" aria-label="계정 및 수집" hidden>
+      <section class="console-card publish-card">
+        <div class="card-head"><div><h2>공개 게시</h2><p>검토함에서 답글의 게시 버튼을 누를 수 있게 합니다.</p></div></div>
+        <div class="publish-options">
+          <div class="account-row">
+            <div><h3>Instagram</h3><p id="publish-note-instagram" hidden></p></div>
+            <label class="publish-option">
+              <span class="state-pill" id="publish-state-instagram" aria-hidden="true">꺼짐</span>
+              <input type="checkbox" role="switch" id="publish-instagram" aria-label="Instagram 공개 게시" aria-describedby="publish-note-instagram" disabled>
+            </label>
+          </div>
+          <div class="account-row">
+            <div><h3>X</h3><p id="publish-note-x" hidden></p></div>
+            <label class="publish-option">
+              <span class="state-pill" id="publish-state-x" aria-hidden="true">꺼짐</span>
+              <input type="checkbox" role="switch" id="publish-x" aria-label="X 공개 게시" aria-describedby="publish-note-x" disabled>
+            </label>
+          </div>
+        </div>
+      </section>
       <div class="console-columns">
         <section class="console-card">
           <div class="card-head"><div><h2>계정 연결</h2></div></div>

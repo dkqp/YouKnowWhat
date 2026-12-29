@@ -32,12 +32,20 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
     userId: env.X_BOT_USER_ID, origin: base.origin }, store, fetcher);
   const xChat = xChatTest({ token: env.X_CHAT_BOT_TOKEN?.trim(), pin: env.X_CHAT_BOT_PIN?.trim(),
     botId: env.X_BOT_USER_ID, testerId: env.X_CHAT_TEST_USER_ID }, fetcher, options.connectChat);
-  const publish = { instagram: env.IG_ALLOW_PUBLISH === 'true', x: env.X_ALLOW_PUBLISH === 'true' };
+  const publishDefaults = { instagram: env.IG_ALLOW_PUBLISH === 'true', x: env.X_ALLOW_PUBLISH === 'true' };
+  const publishControls = {
+    instagram: publishDefaults.instagram || env.IG_ALLOW_OPERATOR_PUBLISH === 'true',
+    x: publishDefaults.x || env.X_ALLOW_OPERATOR_PUBLISH === 'true',
+  };
+  const publish = {
+    instagram: publishControls.instagram && (store.loadPublishing('instagram') ?? publishDefaults.instagram),
+    x: publishControls.x && (store.loadPublishing('x') ?? publishDefaults.x),
+  };
   const sendChat = env.X_CHAT_ALLOW_SEND === 'true' && xChat.configured && xChat.pinConfigured;
   const replies = createReplySettings(env, store, fetcher, options.draftBatch);
   const testComment = env.IG_AUTO_PUBLISH_TEST_COMMENT_ID?.trim();
   if (testComment && !externalId(testComment)) throw new Error('IG_AUTO_PUBLISH_TEST_COMMENT_ID에는 댓글 ID를 입력해 주세요.');
-  const instagramAutoAllowed = Boolean(env.IG_AUTO_PUBLISH === 'true' && publish.instagram && schedule.minutes && ig.ready && !testComment);
+  const instagramAutoAllowed = Boolean(env.IG_AUTO_PUBLISH === 'true' && publishDefaults.instagram && schedule.minutes && ig.ready && !testComment);
   const autoPublishSince = Date.now();
   const expectedAuth = password ? `Basic ${Buffer.from(`operator:${password}`).toString('base64')}` : null;
   const busyItems = new Set();
@@ -147,6 +155,7 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
   }
 
   async function publishCollectedInstagramDraft(id) {
+    if (!publish.instagram) return false;
     const item = store.get(id);
     if (item?.platform !== 'instagram' || item.status !== 'ready' || !item.comment || item.received < autoPublishSince) return false;
     await sendReply(item, item.draft);
@@ -244,8 +253,8 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
       }
       if (pathname === '/ops/status' && req.method === 'GET') {
         const { values, agentDraft, draftBatch, searchProvider } = replies.current();
-        return send(200, { x: { configured: x.configured, account: x.status() }, instagram: ig.ready, publish,
-          instagramAuto: { enabled: instagramAutoAllowed && Boolean(draftBatch), testConfigured: Boolean(testComment) },
+        return send(200, { x: { configured: x.configured, account: x.status() }, instagram: ig.ready, publish, publishControls,
+          instagramAuto: { enabled: instagramAutoAllowed && publish.instagram && Boolean(draftBatch), testConfigured: Boolean(testComment) },
           xChat: { configured: xChat.configured, pinConfigured: xChat.pinConfigured, sendEnabled: sendChat },
           model: agentDraft ? 'claude-agent-sdk' : null, replyMode: values.replyMode, search: Boolean(searchProvider),
           searchProvider, collection: collection.status(),
@@ -256,6 +265,16 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
       if (req.method === 'POST' && pathname.startsWith('/ops/')) {
         const body = await readJson(req);
         if (pathname === '/ops/reply-settings') return send(200, replies.save(body));
+        if (pathname === '/ops/publishing') {
+          const { platform, enabled } = body;
+          if ((platform !== 'instagram' && platform !== 'x') || typeof enabled !== 'boolean') {
+            throw new HttpError(400, '플랫폼과 공개 게시 여부를 확인해 주세요.');
+          }
+          if (!publishControls[platform]) throw new HttpError(409, '서버에서 이 플랫폼의 공개 게시를 허용해야 합니다.');
+          store.savePublishing(platform, enabled);
+          publish[platform] = enabled;
+          return send(200, { platform, enabled });
+        }
         if (pathname === '/ops/x/connect') {
           const { url: authorizationUrl, state } = x.begin();
           res.setHeader('Set-Cookie', `ykw_x_state=${state}; Path=/auth/x/callback; Max-Age=600; HttpOnly; SameSite=Lax${base.protocol === 'https:' ? '; Secure' : ''}`);
