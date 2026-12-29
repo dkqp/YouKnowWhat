@@ -8,7 +8,7 @@ export function collectionSettings(env) {
   return { minutes, limit };
 }
 
-export function createCollection({ minutes, limit, store, pollX, preparePrompt, busyItems, draftBatch, publishDraft }) {
+export function createCollection({ minutes, limit, store, pollX, preparePrompt, busyItems, getDraftBatch, publishDraft }) {
   let running = false;
   let last = null;
 
@@ -19,6 +19,7 @@ export function createCollection({ minutes, limit, store, pollX, preparePrompt, 
   async function collect() {
     if (!minutes) throw new HttpError(409, '예약 수집을 설정해 주세요.');
     if (running) throw new HttpError(409, '이미 멘션을 수집하고 있습니다.');
+    const draftBatch = getDraftBatch();
     running = true;
     const result = { x: 0, baseline: false, more: false, drafts: 0, instagramPublished: 0, errors: [] };
     const batch = [];

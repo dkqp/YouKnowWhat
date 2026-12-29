@@ -17,13 +17,13 @@ async function startApp(t, env, fetcher, options) {
   t.after(() => new Promise((resolve) => server.close(resolve)));
   const base = `http://127.0.0.1:${server.address().port}`;
   const authorization = `Basic ${Buffer.from('operator:mock-password-long').toString('base64')}`;
-  return async (path, body, extraHeaders) => {
+  return async (path, body, extraHeaders, status = 200) => {
     const response = await fetch(`${base}${path}`, {
       method: body === undefined ? 'GET' : 'POST',
       headers: { Authorization: authorization, 'Content-Type': 'application/json', ...extraHeaders },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
-    assert.equal(response.status, 200, path);
+    assert.equal(response.status, status, path);
     return response.json();
   };
 }
@@ -115,4 +115,45 @@ test('OpenRouter previews can use Tavily notes and sources without OpenAI creden
   const researched = await request('/ops/preview', { text: query, search: true });
   assert.equal(searches, 1);
   assert.deepEqual(researched.draft, { text: 'Three hearts have to agree.', sources: [{ title: source.title, url: source.url }] });
+});
+
+test('operator settings apply immediately, survive a restart, and reset to environment defaults', async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), 'ykw-reply-settings-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const env = { DB_PATH: join(folder, 'test.sqlite'), OPENAI_MODEL: 'fixture-default', OPENAI_API_KEY: 'private-fixture-key' };
+  const fetcher = async () => assert.fail('saving or previewing a preset must avoid external calls');
+  const route = '/ops/reply-settings';
+  const request = await startApp(t, env, fetcher);
+  assert.equal((await request(route)).saved, false);
+  await request(route, { replyMode: 'mechanical' }, { Authorization: '' }, 401);
+  await request(route, { replyMode: 'mechanical' }, { Origin: 'https://other.example.test' }, 403);
+  await request(route, { IG_ALLOW_PUBLISH: true }, undefined, 400);
+  await request(route, { openrouterModel: 'https://arbitrary.example.test' }, undefined, 400);
+  await request(route, { fixedText: '가'.repeat(136) }, undefined, 400);
+  const updated = await request(route, { replyMode: 'mechanical', fixedText: '지금은 가설만 접수합니다.', webSearch: 'tavily' });
+  assert.equal(updated.replyMode, 'mechanical');
+  assert.deepEqual(updated.available, { openai: true, openrouter: false, tavily: false });
+  assert.ok(!JSON.stringify(updated).includes(env.OPENAI_API_KEY));
+  const { draft } = await request('/ops/preview', { text: '새로운 주제', search: true });
+  assert.equal(draft.text, '지금은 가설만 접수합니다.');
+  const restarted = await startApp(t, env, fetcher);
+  assert.deepEqual(await restarted(route), updated);
+  const reset = await restarted(route, { reset: true });
+  assert.equal(reset.saved, false);
+  assert.equal(reset.replyMode, 'openai');
+  assert.equal(reset.openaiModel, 'fixture-default');
+  assert.equal((await restarted('/ops/status')).searchProvider, 'openai');
+});
+
+test('operator search defaults can be overridden for an individual preview', async (t) => {
+  let searches = 0;
+  const request = await startApp(t, { TAVILY_API_KEY: 'fixture' }, async (address) => {
+    assert.equal(address, 'https://api.tavily.com/search');
+    searches++;
+    return Response.json({ results: [{ url: 'https://example.test/', content: 'A useful fact.' }] });
+  }, { draftBatch: async () => [{ text: '답글 예시', sources: [] }] });
+  await request('/ops/reply-settings', { webSearch: 'tavily', searchByDefault: true });
+  assert.equal((await request('/ops/preview', { text: '엉뚱한 질문' })).draft.sources.length, 1);
+  assert.equal((await request('/ops/preview', { text: '엉뚱한 질문', search: false })).draft.sources.length, 0);
+  assert.equal(searches, 1);
 });
