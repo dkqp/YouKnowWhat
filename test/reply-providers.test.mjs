@@ -71,15 +71,18 @@ test('OpenRouter configures the SDK through its Messages endpoint without the Li
       assert.equal(options.env.OPENAI_API_KEY, undefined);
       assert.equal(options.model, model);
       assert.deepEqual(options.tools, []);
+      const assessment = options.systemPrompt.includes('"needsResearch":false');
       return {
         close() {},
         async *[Symbol.asyncIterator]() {
-          yield { type: 'result', subtype: 'success', result: '{"replies":[{"number":0,"text":"A reply."}]}' };
+          const reply = assessment ? { number: 0, text: 'A reply.', needsResearch: false } : { number: 0, text: 'A reply.' };
+          yield { type: 'result', subtype: 'success', result: JSON.stringify({ replies: [reply] }) };
         },
       };
     },
   });
   assert.deepEqual(await draft(['An odd question?']), [{ text: 'A reply.', sources: [] }]);
+  assert.deepEqual(await draft(['An odd question?'], undefined, { assessResearch: true }), [{ text: 'A reply.', sources: [], needsResearch: false }]);
 });
 
 test('OpenRouter previews can use Tavily notes and sources without OpenAI credentials', async (t) => {

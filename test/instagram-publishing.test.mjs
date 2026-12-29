@@ -8,6 +8,8 @@ import { test } from 'node:test';
 import { buildApp } from '../src/server.mjs';
 import { openStore } from '../src/store.mjs';
 
+const commonQuestion = '코알라랑 나무늘보는 친척이야?';
+
 async function instagramOperator(t, config, externalFetch = null) {
   const env = {
     DB_PATH: ':memory:', PUBLIC_ORIGIN: 'https://bot.example.test', CONTACT_EMAIL: 'operator@example.test',
@@ -31,8 +33,11 @@ async function instagramOperator(t, config, externalFetch = null) {
     if (url.searchParams.get('fields') === 'website') {
       return Response.json({ website: env.PUBLIC_SITE_ORIGIN ? `${env.PUBLIC_SITE_ORIGIN}/sources` : null });
     }
-    return Response.json({ mentioned_comment: { text: '@test 테스트 질문' }, mentioned_media: { caption: '@test 사진 질문' } });
-  }, { draftBatch: async (prompts) => prompts.map((prompt) => ({ text: `초안 ${prompt}`, sources: [] })) });
+    const comment = url.searchParams.get('fields')?.includes('comment_id(504)') ? commonQuestion : '테스트 질문';
+    return Response.json({ mentioned_comment: { text: `@test ${comment}` }, mentioned_media: { caption: '@test 사진 질문' } });
+  }, { draftBatch: async (prompts, notes, { assessResearch = false } = {}) => prompts.map((prompt) => ({
+    text: `초안 ${prompt}`, sources: [], ...(assessResearch ? { needsResearch: prompt !== commonQuestion } : {}),
+  })) });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise(resolve => server.close(resolve)));
@@ -130,13 +135,14 @@ test('the operator can persist each public publishing switch without activating 
   assert.equal((await restricted.request(path, { platform: 'x', enabled: true })).status, 409);
 });
 
-test('Instagram UI automation drafts first, then publishes only subsequent comments with requested sources', async (t) => {
+test('Instagram automation skips research on simple questions and only posts eligible comments', async (t) => {
   t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: new Date('2026-01-01T00:00:00Z') });
   let searches = 0;
   const { request, notify, inbox, sent } = await instagramOperator(t, {
     IG_ALLOW_OPERATOR_PUBLISH: 'true', WEB_SEARCH_PROVIDER: 'tavily', TAVILY_API_KEY: 'fixture', PUBLIC_SITE_ORIGIN: 'https://public.example.test',
-  }, async (url) => {
+  }, async (url, options) => {
     assert.equal(url.href, 'https://api.tavily.com/search');
+    assert.notEqual(JSON.parse(options.body).query, commonQuestion);
     searches++;
     return Response.json({ results: [{ title: 'Reference', url: 'https://research.example.test/article?utm_source=openai#results', content: 'Evidence.' }] });
   });
@@ -164,14 +170,15 @@ test('Instagram UI automation drafts first, then publishes only subsequent comme
   assert.equal((await request('/ops/publishing', { platform: 'instagram', enabled: true })).status, 200);
   assert.equal((await request(endpoint, { ...settings, mode: 'publish' })).status, 200);
   t.mock.timers.tick(1);
-  await notify([{ media_id: '400', comment_id: '503' }, { media_id: '401' }]);
+  await notify([{ media_id: '400', comment_id: '503' }, { media_id: '400', comment_id: '504' }, { media_id: '401' }]);
   const result = await advanceSchedule();
-  assert.equal(result.drafts, 3);
-  assert.equal(result.instagramPublished, 1);
-  assert.equal(sent.length, 1);
-  assert.equal(sent[0].comment, '503');
-  assert.match(sent[0].text, /^초안 테스트 질문\n\n출처는 프로필 링크에서 코드 (?:[A-F0-9]{8})$/);
-  const code = sent[0].text.slice(-8);
+  assert.equal(result.drafts, 4);
+  assert.equal(result.instagramPublished, 2);
+  const posted = Object.fromEntries(sent.map(({ comment, text }) => [comment, text]));
+  assert.match(posted['503'], /^초안 테스트 질문\n\n출처는 프로필 링크에서 코드 (?:[A-F0-9]{8})$/);
+  assert.equal(posted['504'], `초안 ${commonQuestion}`);
+  assert.equal((await inbox()).find(item => item.comment === '504')?.source_code, null);
+  const code = posted['503'].slice(-8);
   const publicReply = await request(`/sources?code=${code.toLowerCase()}`, undefined, { Authorization: '' });
   assert.equal(publicReply.status, 200);
   const markup = await publicReply.text();
