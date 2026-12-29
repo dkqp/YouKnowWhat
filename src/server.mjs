@@ -49,6 +49,7 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
   const files = new Map([
     ['/', ['index.html', 'text/html; charset=utf-8']],
     ['/privacy', ['privacy.html', 'text/html; charset=utf-8']],
+    ['/terms', ['terms.html', 'text/html; charset=utf-8']],
     ['/data-deletion', ['data-deletion.html', 'text/html; charset=utf-8']],
     ['/operator', ['operator.html', 'text/html; charset=utf-8']],
     ['/style.css', ['style.css', 'text/css; charset=utf-8']],
@@ -198,7 +199,15 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
       if (pathname === '/webhooks/instagram') {
         if (req.method === 'GET') return send(200, ig.verify(url.searchParams), 'text/plain; charset=utf-8');
         if (req.method === 'POST') {
-          store.ingest(ig.events(await readBody(req), req.headers['x-hub-signature-256']));
+          const events = ig.events(await readBody(req), req.headers['x-hub-signature-256']);
+          const queuedMentions = store.ingest(events);
+          res.once('finish', () => console.info(JSON.stringify({
+            event: 'instagram_webhook',
+            at: new Date().toISOString(),
+            status: res.statusCode,
+            matchedMentions: events.length,
+            queuedMentions,
+          })));
           return send(200, { received: true });
         }
       }

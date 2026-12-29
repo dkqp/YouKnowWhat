@@ -20,8 +20,9 @@ Run `npm start` and open `http://localhost:8788/operator`. The built-in examples
 
 | Path | Purpose |
 | --- | --- |
-| `/` | App description and examples |
+| `/` | Public landing page |
 | `/privacy` | Privacy policy |
+| `/terms` | Terms of use |
 | `/data-deletion` | Data deletion instructions |
 | `/operator` | Account setup, collection status, draft review, and publishing |
 | `/webhooks/instagram` | Meta webhook verification and Instagram mention notifications |
@@ -53,7 +54,7 @@ For X, the app calls `GET /2/users/{id}/mentions` at each scheduled interval. X 
 
 The scheduler runs while the app process is active. Set `MENTION_INTERVAL_MINUTES=0` to disable it. `DRAFTS_PER_RUN` caps the number of drafts per run and defaults to five. Existing `.env` files can still use `CODEX_DRAFTS_PER_RUN`. When the OpenAI key is absent, collection queues mentions for review and skips model generation. Failed drafts become eligible for retry after 30 minutes. An operator can retry sooner from `/operator`.
 
-Instagram notifications are queued through the public HTTPS webhook. On its next run, the app fetches the original caption or comment and drafts a reply. The [registration guide in Korean](registration.md) includes Instagram's Facebook Login and webhook setup.
+Instagram notifications are queued through the public HTTPS webhook. On its next run, the app fetches the original caption or comment and drafts a reply. The [registration guide in Korean](registration.md) covers Instagram Unified Login and webhook setup for a test account.
 
 Scheduled drafts, operator previews, and regeneration all use Claude Agent SDK through the LiteLLM bridge. The SDK runs with tools and session persistence disabled. It authenticates to the loopback bridge using a temporary token. The bridge authenticates to OpenAI with the Platform key. For previews, the operator can select **웹 검색 사용** (Use web search) to retrieve source notes through the OpenAI Responses API before the SDK drafts the reply. Sources appear next to the preview. [Claude Agent SDK options](https://code.claude.com/docs/en/agent-sdk/typescript) · [LiteLLM Messages](https://docs.litellm.ai/docs/anthropic_unified) · [Responses API web search](https://developers.openai.com/api/docs/guides/tools-web-search)
 
