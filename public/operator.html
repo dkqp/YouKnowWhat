@@ -217,7 +217,11 @@
             <legend>멘션 수집</legend>
             <div class="automation-fields">
               <label class="setting-field">처리 방식
-                <select name="mode"><option value="manual">필요할 때 수집</option><option value="draft">주기적으로 수집하고 초안 만들기</option></select>
+                <select name="mode">
+                  <option value="manual">필요할 때 수집</option>
+                  <option value="draft">주기적으로 수집하고 초안 만들기</option>
+                  <option value="publish" disabled>자동으로 초안 만들고 공개 게시</option>
+                </select>
               </label>
               <label class="setting-field">실행 간격(분)
                 <input name="minutes" type="number" min="1" max="1440" required>
@@ -243,13 +247,17 @@
             <legend>테스트 대화</legend>
             <div class="automation-fields">
               <label class="setting-field">처리 방식
-                <select name="mode"><option value="manual">필요할 때 수집</option><option value="draft">주기적으로 수집하고 초안 만들기</option></select>
+                <select name="mode">
+                  <option value="manual">필요할 때 수집</option>
+                  <option value="draft">주기적으로 수집하고 초안 만들기</option>
+                  <option value="publish" disabled>자동으로 초안 만들고 DM 답장</option>
+                </select>
               </label>
               <label class="setting-field">실행 간격(분)
                 <input name="minutes" type="number" min="1" max="1440" required>
               </label>
             </div>
-            <label class="check-label"><input name="sendEnabled" type="checkbox"> 검토함에서 수동 답장 허용</label>
+            <label class="check-label"><input name="sendEnabled" type="checkbox"> 테스트 대화 답장 허용</label>
             <p class="note" id="xchat-automation-note">지정된 대화에서 <code>YouKnowWhat 테스트:</code>로 시작한 DM을 가져옵니다.</p>
             <div class="connection-footer">
               <p class="note" id="xchat-automation-last"></p>

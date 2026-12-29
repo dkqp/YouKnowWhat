@@ -371,8 +371,9 @@ get('#preview-form').addEventListener('submit', (event) => {
 function collectionSummary(result) {
   if (!result) return '';
   const x = result.baseline ? 'X 조회 기준을 설정했습니다.' : `X 멘션 ${result.x}건을 추가했습니다.`;
-  const auto = result.instagramPublished ? `Instagram 답글 ${result.instagramPublished}건을 자동 게시했습니다.` : '';
-  return [x, `초안 ${result.drafts}건을 만들었습니다.`, auto, result.more ? 'X 조회가 다음 실행에서 이어집니다.' : '', ...result.errors].filter(Boolean).join(' ');
+  const published = result.xPublished ? `X 답글 ${result.xPublished}건을 자동 게시했습니다.` :
+    result.instagramPublished ? `Instagram 답글 ${result.instagramPublished}건을 자동 게시했습니다.` : '';
+  return [x, `초안 ${result.drafts}건을 만들었습니다.`, published, result.more ? 'X 조회가 다음 실행에서 이어집니다.' : '', ...result.errors].filter(Boolean).join(' ');
 }
 
 function renderPublishing() {
@@ -525,14 +526,18 @@ automationForm.addEventListener('submit', async (event) => {
 
 const connectionForms = [
   { id: 'x', name: 'X', route: '/ops/x-automation', option: 'search', current: () => settings.xAutomation,
-    ready: () => settings.x.configured, available: () => settings.search,
-    note: () => !settings.x.account ? '계정을 승인하면 멘션을 수집할 수 있습니다.' : '초안은 검토함에서 확인할 수 있습니다.',
+    ready: () => settings.x.configured, available: () => settings.search, autoAllowed: () => settings.xAutomation.autoAllowed,
+    note: () => !settings.xAutomation.autoApproved ? '자동 공개 답글을 사용하려면 X의 사전 서면 승인이 필요합니다.' :
+      settings.xAutomation.autoAllowed ? '자동 공개 답글은 새 공개 멘션에만 게시합니다.' : 'X 계정을 연결하고 공개 게시를 허용해 주세요.',
     recent: (value) => value.collection.running ? '수집 중…' : value.collection.last && collectionSummary(value.collection.last) },
   { id: 'xchat', name: 'X DM', route: '/ops/x-chat-automation', option: 'sendEnabled', current: () => settings.xChat.automation,
     ready: () => settings.xChat.configured && settings.xChat.pinConfigured, available: () => settings.xChat.sendAllowed,
-    note: () => settings.xChat.sendAllowed ? '지정된 대화에서 YouKnowWhat 테스트:로 시작하는 DM을 가져옵니다.' : '수동 답장을 사용하려면 서버에서 발송 권한을 열어 주세요.',
-    recent: (value) => value.running ? '수집 중…' : value.last && (value.last.error || `최근 수집 · DM ${value.last.count}건 · 초안 ${value.last.drafts}건`) },
-].map(({ id, name, route, option, current, ready, available, note, recent }) => {
+    autoAllowed: (toggle) => settings.xChat.autoApproved && settings.xChat.sendAllowed && toggle,
+    note: (toggle) => !settings.xChat.autoApproved ? '자동 DM 답장은 승인된 테스트 대화에서 사용할 수 있습니다.' :
+      toggle ? 'YouKnowWhat 테스트:로 시작하는 새 테스트 DM에만 자동으로 답장합니다.' : '자동 DM 답장을 사용하려면 테스트 대화 답장을 허용해 주세요.',
+    recent: (value) => value.running ? '수집 중…' : value.last && (value.last.error ||
+      `최근 수집 · DM ${value.last.count}건 · 초안 ${value.last.drafts}건${value.last.sent ? ` · 자동 발송 ${value.last.sent}건` : ''}`) },
+].map(({ id, name, route, option, current, ready, available, autoAllowed, note, recent }) => {
   const form = get(`#${id}-automation-form`);
   const fields = form.querySelector('fieldset');
   const mode = form.elements.namedItem('mode');
@@ -550,7 +555,8 @@ const connectionForms = [
     fields.disabled = saving || !ready();
     minutes.disabled = mode.value === 'manual';
     toggle.disabled = !available();
-    get(`#${id}-automation-note`).textContent = note();
+    mode.querySelector('option[value="publish"]').disabled = !autoAllowed(toggle.checked) && mode.value !== 'publish';
+    get(`#${id}-automation-note`).textContent = note(toggle.checked);
     get(`#${id}-automation-last`).textContent = recent(value) || '';
   }
   form.addEventListener('input', () => { dirty = true; render(); });

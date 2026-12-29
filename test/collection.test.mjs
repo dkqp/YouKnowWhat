@@ -32,9 +32,13 @@ test('X connection identifies a mismatched account without storing its credentia
   assert.equal(x.status(), 'fixture_bot');
 });
 
-for (const allowSend of [false, true]) test(`X Chat keeps the test conversation isolated with DM sending ${allowSend ? 'on' : 'off'}`, async (t) => {
+for (const mode of ['off', 'manual', 'automatic']) test(`X Chat keeps the test conversation isolated with DM sending ${mode}`, async (t) => {
+  const allowSend = mode !== 'off';
+  const automatic = mode === 'automatic';
+  if (automatic) t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 1000 });
   const env = { DB_PATH: ':memory:', PUBLIC_ORIGIN: 'https://bot.example.test', CONTACT_EMAIL: 'operator@example.test',
     OPERATOR_PASSWORD: 'mock-password-long', X_ALLOW_PUBLISH: String(!allowSend), X_CHAT_ALLOW_SEND: String(allowSend),
+    X_CHAT_AUTO_REPLY_APPROVED: String(automatic),
     X_BOT_USER_ID: allowSend ? '800' : '600', X_CHAT_BOT_USER_ID: allowSend ? '600' : undefined,
     X_CHAT_BOT_TOKEN: 'xcbot_fixture', X_CHAT_BOT_PIN: 'fixture-pin', X_CHAT_TEST_USER_ID: '700' };
   const outbound = { message_id: 'reply-uuid', encoded_message_create_event: 'encrypted-reply', encoded_message_event_signature: 'signature' };
@@ -56,7 +60,7 @@ for (const allowSend of [false, true]) test(`X Chat keeps the test conversation 
     }
     assert.equal(url.pathname, '/2/chat/conversations/700/events');
     return Response.json({ data: [
-      { id: '710', sender_id: '700', encoded_event: 'test-message' },
+      { id: '710', sender_id: '700', encoded_event: 'test-message', created_at: new Date(2000).toISOString() },
       { id: '712', sender_id: '800', encoded_event: 'other-sender' },
       { id: '711', sender_id: '700', encoded_event: 'ordinary-message' },
     ], meta: { conversation_key_events: ['key-event'] } });
@@ -78,7 +82,8 @@ for (const allowSend of [false, true]) test(`X Chat keeps the test conversation 
         ] };
       },
       encryptReply: (input) => {
-        assert.deepEqual(input, { conversationId: '600:700', replyToEvent: 'test-message', replyToCkces: ['key-event'], text: '검토한 DM 답장' });
+        assert.deepEqual(input, { conversationId: '600:700', replyToEvent: 'test-message', replyToCkces: ['key-event'],
+          text: automatic ? '밥부터 해독하죠.' : '검토한 DM 답장' });
         return { restConversationId: '600-700', requestBody: outbound };
       },
     }),
@@ -93,6 +98,20 @@ for (const allowSend of [false, true]) test(`X Chat keeps the test conversation 
   const base = `http://127.0.0.1:${server.address().port}`;
   const headers = { Authorization: `Basic ${Buffer.from('operator:mock-password-long').toString('base64')}`, 'Content-Type': 'application/json' };
   const poll = () => fetch(`${base}/ops/x/chat/poll`, { method: 'POST', headers, body: '{}' }).then((res) => res.json());
+  const configure = (sendEnabled, processing = 'manual') => fetch(`${base}/ops/x-chat-automation`, { method: 'POST', headers,
+    body: JSON.stringify({ mode: processing, minutes: 1, sendEnabled }) });
+  assert.equal((await configure(true, 'publish')).status, automatic ? 200 : 409);
+  if (automatic) {
+    t.mock.timers.tick(60000);
+    for (let attempt = 0; attempt < 30; attempt++) {
+      const status = await fetch(`${base}/ops/status`, { headers }).then(res => res.json());
+      if (status.xChat.automation.last?.sent === 1) break;
+    }
+    assert.equal(sends, 1);
+    assert.deepEqual(await poll(), { count: 0, drafts: 0 });
+    assert.equal(sends, 1);
+    return;
+  }
   assert.deepEqual(await poll(), { count: 1, drafts: 1 });
   assert.deepEqual(await poll(), { count: 0, drafts: 0 });
   assert.equal(unlocks, 1);
@@ -102,8 +121,6 @@ for (const allowSend of [false, true]) test(`X Chat keeps the test conversation 
   assert.equal(items[0].status, 'ready');
   assert.equal(sends, 0);
   const send = () => fetch(`${base}/ops/inbox/${items[0].id}/publish`, { method: 'POST', headers, body: JSON.stringify({ text: '검토한 DM 답장' }) });
-  const configure = (sendEnabled) => fetch(`${base}/ops/x-chat-automation`, { method: 'POST', headers,
-    body: JSON.stringify({ mode: 'manual', minutes: 15, sendEnabled }) });
   assert.equal((await configure(false)).status, 200);
   assert.equal((await send()).status, 409);
   assert.equal((await configure(true)).status, allowSend ? 200 : 409);
@@ -113,6 +130,51 @@ for (const allowSend of [false, true]) test(`X Chat keeps the test conversation 
   const after = await fetch(`${base}/ops/inbox`, { headers }).then((res) => res.json());
   assert.equal(after.items[0].status, allowSend ? 'sent' : 'ready');
   assert.equal(after.items[0].posted, allowSend ? '712' : null);
+});
+
+test('automatic X replies require approval, a fresh public mention and a link-free draft', async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), 'ykw-x-auto-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 1000 });
+  const env = { DB_PATH: join(folder, 'operator.sqlite'), PUBLIC_ORIGIN: 'https://bot.example.test',
+    CONTACT_EMAIL: 'operator@example.test', OPERATOR_PASSWORD: 'mock-password-long',
+    TOKEN_ENCRYPTION_KEY: randomBytes(32).toString('base64url'), X_CLIENT_ID: 'fixture', X_CLIENT_SECRET: 'fixture',
+    X_BOT_USER_ID: '800', X_ALLOW_PUBLISH: 'true', X_AUTO_REPLY_APPROVED: 'true' };
+  const fixtureStore = openStore(env.DB_PATH, env.TOKEN_ENCRYPTION_KEY);
+  fixtureStore.saveToken({ userId: '800', handle: 'fixture', access: 'fixture-access', expires: 86400000 });
+  fixtureStore.saveCursor('800', { initialized: true, since: '810' });
+  const replies = [];
+  const { server } = buildApp(env, async (address, options) => {
+    const url = new URL(address);
+    if (options.method === 'POST') {
+      assert.equal(url.pathname, '/2/tweets');
+      replies.push(JSON.parse(options.body));
+      return Response.json({ data: { id: '901' } });
+    }
+    assert.equal(url.pathname, '/2/users/800/mentions');
+    const post = (id, author_id, text, at = 2000) => ({ id, author_id, text: `@fixture ${text}`, created_at: new Date(at).toISOString() });
+    return Response.json({ data: [post('811','801','fresh'),post('812','801','old',500),post('813','802','url'),
+      post('814','803','private'),post('815','804','stop'),post('816','804','opted out')],
+      includes: { users: ['801','802','803','804'].map(id => ({ id, protected: id === '803' })) }, meta: { newest_id: '816' } });
+  }, { draftBatch: async items => items.map(input => ({ text: input === 'url' ? 'See https://example.test' : 'A dry reply.', sources: [] })) });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const headers = { Authorization: `Basic ${Buffer.from(`operator:${env.OPERATOR_PASSWORD}`).toString('base64')}`, 'Content-Type': 'application/json' };
+  const request = (path, body) => fetch(`http://127.0.0.1:${server.address().port}${path}`, { headers,
+    ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}) });
+  assert.equal((await request('/ops/x-automation', { mode: 'publish', minutes: 1, search: false })).status, 200);
+  t.mock.timers.tick(60000);
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const status = await (await request('/ops/status')).json();
+    if (status.xAutomation.collection.last) break;
+  }
+  assert.deepEqual(replies, [{ reply: { in_reply_to_tweet_id: '811' }, text: 'A dry reply.' }]);
+  const { items } = await (await request('/ops/inbox')).json();
+  assert.deepEqual(Object.fromEntries(items.map(item => [item.target, item.status])), { '811': 'sent', '812': 'ready', '813': 'ready', '816': 'ready' });
+  t.mock.timers.tick(60000);
+  await request('/ops/status');
+  assert.equal(replies.length, 1);
 });
 
 test('X and X DM keep independent schedules and settings after a restart', async (t) => {

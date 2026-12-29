@@ -23,6 +23,7 @@ export function createCollection({ minutes, limit, store, pollX, preparePrompt, 
     const draftBatch = getDraftBatch();
     running = true;
     const result = { x: 0, baseline: false, more: false, drafts: 0, instagramPublished: 0, errors: [] };
+    let pollFailed = false;
     const batch = [];
     const saved = [];
     const deferredUntil = () => Date.now() + 30 * 60 * 1000;
@@ -38,6 +39,7 @@ export function createCollection({ minutes, limit, store, pollX, preparePrompt, 
           if (!checked.more) break;
         }
       } catch (error) {
+        pollFailed = true;
         result.errors.push(report(error, 'X 멘션을 가져오지 못했습니다.'));
       }
 
@@ -71,9 +73,11 @@ export function createCollection({ minutes, limit, store, pollX, preparePrompt, 
       result.drafts = saved.length;
       for (const id of publishDraft && !manual ? saved : []) {
         try {
-          if (await publishDraft(id)) result.instagramPublished++;
+          const platform = await publishDraft(id, { incompletePoll: pollFailed || result.more });
+          if (platform === 'x') result.xPublished = (result.xPublished ?? 0) + 1;
+          else if (platform) result.instagramPublished++;
         } catch (error) {
-          const message = report(error, 'Instagram 답글을 자동 게시하지 못했습니다.');
+          const message = report(error, '답글을 자동 게시하지 못했습니다.');
           if (!result.errors.includes(message)) result.errors.push(message);
         }
       }

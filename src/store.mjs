@@ -3,7 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-const retention = 30 * 86400000;
+export const inboxRetentionMs = 30 * 86400000;
 
 export function openStore(path, encryptionKey) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
@@ -28,6 +28,8 @@ export function openStore(path, encryptionKey) {
   }
   if (!columns.has('source_code')) db.exec('ALTER TABLE inbox ADD COLUMN source_code TEXT');
   if (!columns.has('public_sources')) db.exec('ALTER TABLE inbox ADD COLUMN public_sources TEXT');
+  if (!columns.has('actor')) db.exec('ALTER TABLE inbox ADD COLUMN actor TEXT');
+  if (!columns.has('event_at')) db.exec('ALTER TABLE inbox ADD COLUMN event_at INTEGER');
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS inbox_source_code ON inbox (source_code) WHERE source_code IS NOT NULL');
   const all = db.prepare(`SELECT * FROM inbox WHERE status != 'deleted'
     ORDER BY status = 'ready' DESC,
@@ -36,7 +38,7 @@ export function openStore(path, encryptionKey) {
   const pending = db.prepare(`SELECT * FROM inbox WHERE status = 'new' AND draft_retry_at <= ?
     AND platform IN (SELECT value FROM json_each(?)) ORDER BY received, rowid LIMIT ?`);
   const select = db.prepare("SELECT * FROM inbox WHERE id = ? AND status != 'deleted'");
-  const insert = db.prepare('INSERT OR IGNORE INTO inbox (id,platform,account,target,comment,prompt,received) VALUES (?,?,?,?,?,?,?)');
+  const insert = db.prepare('INSERT OR IGNORE INTO inbox (id,platform,account,target,comment,prompt,received,actor,event_at) VALUES (?,?,?,?,?,?,?,?,?)');
   const prune = db.prepare("DELETE FROM inbox WHERE status != 'sending' AND received < ?");
   const codeExists = db.prepare('SELECT 1 FROM inbox WHERE source_code = ?');
   const publicReply = db.prepare("SELECT source_code, public_sources FROM inbox WHERE source_code = ? AND status = 'sent' AND received >= ?");
@@ -50,7 +52,8 @@ export function openStore(path, encryptionKey) {
     try {
       let count = 0;
       for (const item of items) {
-        count += insert.run(item.id, item.platform, item.account, item.target, item.comment ?? null, item.prompt ?? null, Date.now()).changes;
+        count += insert.run(item.id, item.platform, item.account, item.target, item.comment ?? null, item.prompt ?? null, Date.now(),
+          item.actor ?? null, item.eventAt ?? null).changes;
       }
       db.exec('COMMIT');
       return count;
@@ -63,7 +66,7 @@ export function openStore(path, encryptionKey) {
   return {
     ingest, all: () => all.all(), get: (id) => select.get(id),
     pending: (now, limit, platforms = ['instagram', 'x', 'xchat']) => pending.all(now, JSON.stringify(platforms), limit),
-    cleanup: () => prune.run(Date.now() - retention),
+    cleanup: () => prune.run(Date.now() - inboxRetentionMs),
     rememberPrompt(id, prompt) {
       db.prepare("UPDATE inbox SET prompt=? WHERE id=? AND status='new'").run(prompt, id);
     },
@@ -81,7 +84,7 @@ export function openStore(path, encryptionKey) {
       db.prepare("UPDATE inbox SET status='ignored' WHERE id=? AND status IN ('new','ready')").run(id);
     },
     forget(id) {
-      return db.prepare("UPDATE inbox SET status='deleted', prompt=NULL, draft=NULL, sources=NULL, posted=NULL, comment=NULL, source_code=NULL, public_sources=NULL WHERE id=? AND status!='sending'").run(id).changes;
+      return db.prepare("UPDATE inbox SET status='deleted', prompt=NULL, draft=NULL, sources=NULL, posted=NULL, comment=NULL, source_code=NULL, public_sources=NULL, actor=NULL, event_at=NULL WHERE id=? AND status!='sending'").run(id).changes;
     },
     claim(id, text, source = null) {
       return db.prepare("UPDATE inbox SET status='sending', draft=?, source_code=?, public_sources=? WHERE id=? AND status='ready'")
@@ -97,14 +100,14 @@ export function openStore(path, encryptionKey) {
     },
     publishedWithLegacySources() {
       return db.prepare("SELECT id, draft, sources FROM inbox WHERE platform='instagram' AND status='sent' AND source_code IS NULL AND sources IS NOT NULL AND draft LIKE '%http%' AND received >= ?")
-        .all(Date.now() - retention);
+        .all(Date.now() - inboxRetentionMs);
     },
     attachLegacySources(id, code, links) {
       db.prepare("UPDATE inbox SET source_code=?, public_sources=? WHERE id=? AND status='sent' AND source_code IS NULL")
         .run(code, JSON.stringify(links), id);
     },
-    publicReply: (code) => publicReply.get(code, Date.now() - retention),
-    recentPublicReplies: () => recentPublicReplies.all(Date.now() - retention),
+    publicReply: (code) => publicReply.get(code, Date.now() - inboxRetentionMs),
+    recentPublicReplies: () => recentPublicReplies.all(Date.now() - inboxRetentionMs),
     readCursor(account) {
       const value = getValue.get(`x-cursor:${account}`)?.value;
       return value ? JSON.parse(value) : null;
@@ -133,6 +136,12 @@ export function openStore(path, encryptionKey) {
     },
     saveAutomation(platform, settings) {
       setValue.run(`${platform}-automation`, JSON.stringify(settings));
+    },
+    optOutOfAutoReply(platform, account, actor) {
+      setValue.run(`auto-reply-opt-out:${platform}:${account}:${actor}`, 'true');
+    },
+    hasOptedOut(platform, account, actor) {
+      return Boolean(getValue.get(`auto-reply-opt-out:${platform}:${account}:${actor}`));
     },
     canSaveToken: Boolean(key),
     getToken() {

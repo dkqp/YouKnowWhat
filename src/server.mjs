@@ -7,7 +7,7 @@ import { instagram, xPlatform } from './platforms.mjs';
 import { renderPublicSources } from './public-sources.mjs';
 import { createReplySettings } from './reply-settings.mjs';
 import { exampleReply, publicSourceLinks } from './replies.mjs';
-import { openStore } from './store.mjs';
+import { inboxRetentionMs, openStore } from './store.mjs';
 import { xChatTest } from './x-chat.mjs';
 
 export function buildApp(env = process.env, fetcher = fetch, options = {}) {
@@ -57,6 +57,8 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
   const chatReady = xChat.configured && xChat.pinConfigured;
   const chatSendDefault = env.X_CHAT_ALLOW_SEND === 'true';
   const chatSendAllowed = chatReady && (chatSendDefault || env.X_CHAT_ALLOW_OPERATOR_SEND === 'true');
+  const xAutoApproved = env.X_AUTO_REPLY_APPROVED === 'true';
+  const chatAutoApproved = env.X_CHAT_AUTO_REPLY_APPROVED === 'true';
   const replies = createReplySettings(env, store, fetcher, options.draftBatch);
   const testComment = env.IG_AUTO_PUBLISH_TEST_COMMENT_ID?.trim();
   if (testComment && !externalId(testComment)) throw new Error('IG_AUTO_PUBLISH_TEST_COMMENT_ID에는 댓글 ID를 입력해 주세요.');
@@ -70,9 +72,11 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
   const xAutomation = () => savedX ?? { mode: schedule.minutes ? 'draft' : 'manual', minutes: schedule.minutes || 15, search: false };
   const chatAutomation = () => savedChat ?? { mode: 'manual', minutes: 15, sendEnabled: chatSendDefault };
   const sendChat = () => chatSendAllowed && chatAutomation().sendEnabled;
+  const canAutoX = () => xAutoApproved && publish.x && Boolean(x.status());
+  const canAutoChat = () => chatAutoApproved && sendChat();
   const instagramMinutes = () => ig.ready && automation().mode !== 'manual' ? automation().minutes : 0;
-  const xMinutes = () => x.status() && xAutomation().mode === 'draft' ? xAutomation().minutes : 0;
-  const chatMinutes = () => chatReady && chatAutomation().mode === 'draft' ? chatAutomation().minutes : 0;
+  const xMinutes = () => x.status() && xAutomation().mode !== 'manual' ? xAutomation().minutes : 0;
+  const chatMinutes = () => chatReady && chatAutomation().mode !== 'manual' ? chatAutomation().minutes : 0;
   const timers = new Map();
   const expectedAuth = password ? `Basic ${Buffer.from(`operator:${password}`).toString('base64')}` : null;
   const busyItems = new Set();
@@ -99,6 +103,7 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
   const xCollection = createCollection({ ...collectionOptions,
     getMinutes: xMinutes, pollX, pending: (now, limit) => store.pending(now, limit, ['x']),
     getDraftBatch: () => scheduledDrafter(xAutomation().search),
+    publishDraft: (id, { incompletePoll }) => incompletePoll ? false : autoSendXItem(id, 'x'),
   });
 
   const files = new Map([
@@ -122,12 +127,13 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
     try {
       const cursor = store.readCursor(env.X_BOT_USER_ID ?? '') ?? {};
       const page = await x.page(cursor);
+      const items = applyOptOuts(page.items);
       const newest = cursor.newest ?? (externalId(page.newest) ? page.newest : cursor.since);
       if (!cursor.initialized) {
         store.saveCursor(env.X_BOT_USER_ID, { initialized: true, since: newest, sinceTime: new Date().toISOString().replace(/\.\d+Z$/, 'Z') });
         return { count: 0, baseline: true, more: false };
       }
-      const count = store.ingest(page.items);
+      const count = store.ingest(items);
       const more = typeof page.next === 'string' && page.next.length > 0;
       if (more) store.saveCursor(env.X_BOT_USER_ID, { ...cursor, next: page.next, newest });
       else store.saveCursor(env.X_BOT_USER_ID, { initialized: true, since: newest, sinceTime: cursor.sinceTime });
@@ -135,6 +141,14 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
     } finally {
       polling = false;
     }
+  }
+
+  function applyOptOuts(items) {
+    return items.filter(({ prompt, platform, account, actor }) => {
+      if (!/^(stop|opt[ -]?out|수신 거부|수신거부)$/iu.test(prompt.normalize('NFKC').trim())) return true;
+      if (actor) store.optOutOfAutoReply(platform, account, actor);
+      return false;
+    });
   }
 
   function inputText(value, limit = 800) {
@@ -187,16 +201,17 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
     return draftReply(prompt, draftBatch, wantsSearch ? search : null);
   }
 
-  async function pollChat() {
+  async function pollChat({ automatic = false } = {}) {
     if (pollingChat) throw new HttpError(409, '이미 테스트 DM을 가져오고 있습니다.');
     pollingChat = true;
     try {
-      const items = await xChat.readMessages();
+      const items = applyOptOuts(await xChat.readMessages());
       const count = store.ingest(items);
       // Draft one message per operator request. A later call can pick up a saved DM.
       const next = replies.current().draftBatch && items.find(({ id }) => store.get(id)?.status === 'new' && !busyItems.has(id));
       if (next) await manageItem(next.id, 'draft', {});
       const result = { count, drafts: next ? 1 : 0 };
+      if (automatic) result.sent = next && await autoSendXItem(next.id, 'xchat') ? 1 : 0;
       lastChat = { ...result, finishedAt: new Date().toISOString() };
       return result;
     } catch (error) {
@@ -207,11 +222,11 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
     }
   }
 
-  async function sendReply(item, value, includeSources = false, canSend = () => true) {
+  async function sendReply(item, value, includeSources = false, canSend = () => true, automatic = false) {
     const chatTest = item.platform === 'xchat';
     const text = inputText(value, item.platform === 'x' ? 135 : 400);
-    if (!chatTest && /[@＠]|https?:|www\.|[a-z0-9-]+\.[a-z]{2,}\b/i.test(text)) {
-      throw new HttpError(400, '답글 본문에서 URL과 추가 계정 멘션을 제거해 주세요. Instagram의 출처 링크는 별도로 선택할 수 있습니다.');
+    if ((!chatTest || automatic) && /@|[a-z][a-z\d+.-]*:\/\/|https?:|www\.|[\p{L}\p{N}-]+\.\p{L}{2,}/iu.test(text.normalize('NFKC'))) {
+      throw new HttpError(400, '답글 본문에서 URL과 추가 계정 멘션을 제거해 주세요.');
     }
     let send;
     if (chatTest) send = await xChat.prepareReply(item, text);
@@ -254,6 +269,21 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
     if (item?.platform !== 'instagram' || item.status !== 'ready' || !item.comment || item.received < since) return false;
     await sendReply(item, item.draft, includeSources, canSend);
     return true;
+  }
+
+  async function autoSendXItem(id, platform) {
+    const item = store.get(id);
+    if (item?.platform !== platform || item.status !== 'ready' || !item.actor || !Number.isSafeInteger(item.event_at)) return false;
+    const chat = platform === 'xchat';
+    const current = chat ? chatAutomation : xAutomation;
+    const { activatedAt } = current();
+    const canSend = () => (chat ? canAutoChat() : canAutoX()) && current().mode === 'publish' && current().activatedAt === activatedAt
+      && Number.isSafeInteger(activatedAt) && item.event_at >= activatedAt && item.received >= activatedAt
+      && item.event_at <= item.received && item.event_at >= Date.now() - inboxRetentionMs
+      && !store.hasOptedOut(platform, item.account, item.actor);
+    if (!canSend()) return false;
+    await sendReply(item, item.draft, false, canSend, true);
+    return platform;
   }
 
   async function manageItem(id, action, body) {
@@ -362,15 +392,18 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
           instagram: ig.ready, instagramHandle: ig.ready ? env.IG_HANDLE : null, publish, publishControls,
           instagramAuto: { enabled: Boolean(autoPublish && publish.instagram && draftBatch), testConfigured: Boolean(testComment) },
           instagramAutomation: { ...igAutomation, collection: instagramCollection.status() },
-          xAutomation: { ...xAutomation(), collection: savedX ? xCollection.status() : { ...collection.status(), minutes: xMinutes() } },
-          xChat: { configured: xChat.configured, pinConfigured: xChat.pinConfigured, sendEnabled: sendChat(), sendAllowed: chatSendAllowed,
+          xAutomation: { ...xAutomation(), autoApproved: xAutoApproved, autoAllowed: canAutoX(),
+            collection: savedX ? xCollection.status() : { ...collection.status(), minutes: xMinutes() } },
+          xChat: { configured: xChat.configured, pinConfigured: xChat.pinConfigured, sendEnabled: sendChat(), sendAllowed: chatSendAllowed, autoApproved: chatAutoApproved,
             automation: { ...chatAutomation(), sendEnabled: sendChat(), running: pollingChat, last: lastChat } },
           model: agentDraft ? 'claude-agent-sdk' : null, replyMode: values.replyMode, search: Boolean(searchProvider),
           searchProvider, collection: collection.status(),
         });
       }
       if (pathname === '/ops/reply-settings' && req.method === 'GET') return send(200, replies.view());
-      if (pathname === '/ops/inbox' && req.method === 'GET') return send(200, { items: store.all() });
+      if (pathname === '/ops/inbox' && req.method === 'GET') {
+        return send(200, { items: store.all().map(({ actor, event_at, ...item }) => item) });
+      }
       if (req.method === 'POST' && pathname.startsWith('/ops/')) {
         const body = await readJson(req);
         if (pathname === '/ops/reply-settings') return send(200, replies.save(body));
@@ -392,14 +425,16 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
         }
         if (pathname === '/ops/x-automation' || pathname === '/ops/x-chat-automation') {
           const { mode, minutes, search, sendEnabled } = body;
-          if (!['manual', 'draft'].includes(mode) || !Number.isInteger(minutes) || minutes < 1 || minutes > 1440) {
+          if (!['manual', 'draft', 'publish'].includes(mode) || !Number.isInteger(minutes) || minutes < 1 || minutes > 1440) {
             throw new HttpError(400, '수집 방식과 1~1440분 간격을 확인해 주세요.');
           }
           if (pathname === '/ops/x-automation') {
             if (typeof search !== 'boolean') throw new HttpError(400, 'X 웹 검색 설정을 확인해 주세요.');
             if (!x.configured) throw new HttpError(409, '서버에서 공개 답글용 X 계정을 설정해 주세요.');
-            if (mode === 'draft' && search && !replies.current().search) throw new HttpError(409, '답글 설정에서 웹 검색 제공자를 선택해 주세요.');
+            if (mode === 'publish' && !canAutoX()) throw new HttpError(409, 'X 자동 답글 승인, 계정 연결, 공개 게시 허용을 확인해 주세요.');
+            if (mode !== 'manual' && search && !replies.current().search) throw new HttpError(409, '답글 설정에서 웹 검색 제공자를 선택해 주세요.');
             const next = { mode, minutes, search };
+            if (mode === 'publish') next.activatedAt = savedX?.activatedAt ?? (Date.now() + 1);
             store.saveAutomation('x', next);
             savedX = next;
             scheduleAutomation('x', xMinutes(), xCollection.collect, () => xCollection.status().running);
@@ -408,10 +443,12 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
           if (typeof sendEnabled !== 'boolean') throw new HttpError(400, '테스트 DM 답장 설정을 확인해 주세요.');
           if (!chatReady) throw new HttpError(409, '서버에서 X Chat 봇과 테스트 대화를 설정해 주세요.');
           if (sendEnabled && !chatSendAllowed) throw new HttpError(409, '서버에서 테스트 DM 수동 발송을 허용해 주세요.');
+          if (mode === 'publish' && (!chatAutoApproved || !sendEnabled)) throw new HttpError(409, 'X의 자동 DM 답장 승인과 DM 발송 허용을 확인해 주세요.');
           const next = { mode, minutes, sendEnabled };
+          if (mode === 'publish') next.activatedAt = savedChat?.activatedAt ?? (Date.now() + 1);
           store.saveAutomation('xchat', next);
           savedChat = next;
-          scheduleAutomation('xchat', chatMinutes(), pollChat, () => pollingChat);
+          scheduleAutomation('xchat', chatMinutes(), () => pollChat({ automatic: true }), () => pollingChat);
           return send(200, next);
         }
         if (pathname === '/ops/publishing') {
@@ -466,7 +503,7 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
   server.on('listening', () => {
     scheduleAutomation('instagram', instagramMinutes(), instagramCollection.collect, () => instagramCollection.status().running);
     scheduleAutomation('x', savedX ? xMinutes() : 0, xCollection.collect, () => xCollection.status().running);
-    scheduleAutomation('xchat', chatMinutes(), pollChat, () => pollingChat);
+    scheduleAutomation('xchat', chatMinutes(), () => pollChat({ automatic: true }), () => pollingChat);
     scheduleAutomation('collection', schedule.minutes, collection.collect, () => collection.status().running);
   });
   server.on('close', () => timers.forEach(clearInterval));

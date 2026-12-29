@@ -177,7 +177,7 @@ export function xPlatform(config, store, fetcher) {
     },
     async page(cursor) {
       const credentials = await token();
-      const params = new URLSearchParams({ max_results: '20', expansions: 'author_id', 'user.fields': 'protected' });
+      const params = new URLSearchParams({ max_results: '20', expansions: 'author_id', 'user.fields': 'protected', 'tweet.fields': 'created_at' });
       if (cursor.since) params.set('since_id', cursor.since);
       else if (cursor.sinceTime) params.set('start_time', cursor.sinceTime);
       if (cursor.next) params.set('pagination_token', cursor.next);
@@ -191,7 +191,8 @@ export function xPlatform(config, store, fetcher) {
       for (const post of posts) {
         if (!publicAuthors.has(post.author_id) || post.author_id === config.userId) continue;
         const prompt = removeInvocation(post.text, credentials.handle);
-        if (prompt) items.push({ id: `x:${config.userId}:${post.id}`, platform: 'x', account: config.userId, target: post.id, prompt });
+        if (prompt) items.push({ id: `x:${config.userId}:${post.id}`, platform: 'x', account: config.userId, target: post.id,
+          prompt, actor: post.author_id, eventAt: Date.parse(post.created_at) || null });
       }
       return { items, newest: response.meta.newest_id, next: response.meta.next_token };
     },
