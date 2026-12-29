@@ -263,8 +263,9 @@ test('preview uses the Agent SDK with scheduling disabled and keeps web citation
       annotations: [{ type: 'url_citation', title: '연구', url: 'https://example.test/koala' }],
     }] }] });
   }, {
-    draftBatch: async (prompts, research) => {
+    draftBatch: async (prompts, research, { assessResearch = false } = {}) => {
       assert.deepEqual(prompts, ['코알라가 왜 술을 잘 마실까?']);
+      if (assessResearch) return [{ text: '임시 초안', sources: [], needsResearch: true }];
       assert.equal(research, '유칼립투스 잎을 먹는다.');
       return [{ text: '코알라는 밥부터 해독하죠.', sources: [] }];
     },

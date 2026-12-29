@@ -81,12 +81,7 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
       const { draftBatch, search } = replies.current();
       if (!automation().search || !draftBatch) return draftBatch;
       if (!search) return async () => { throw new HttpError(409, 'Instagram 자동 초안의 웹 검색 제공자를 확인해 주세요.'); };
-      return async (prompts) => {
-        const drafts = await draftBatch(prompts, undefined, { assessResearch: true });
-        return Promise.all(drafts.map(({ needsResearch, ...draft }, index) => needsResearch === true
-          ? draftReply(prompts[index], draftBatch, search)
-          : draft));
-      };
+      return (prompts) => draftWithOptionalResearch(prompts, draftBatch, search);
     },
     publishDraft: (id) => {
       const { mode, activatedAt, includeSources } = automation();
@@ -149,6 +144,22 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
     const research = search ? await search(prompt) : null;
     const [draft] = await draftBatch([prompt], research?.text);
     return research ? { ...draft, sources: research.sources } : draft;
+  }
+
+  async function draftWithOptionalResearch(prompts, draftBatch, search) {
+    const drafts = await draftBatch(prompts, undefined, { assessResearch: true });
+    return Promise.all(drafts.map(({ needsResearch, ...draft }, index) => needsResearch === true
+      ? draftReply(prompts[index], draftBatch, search)
+      : draft));
+  }
+
+  async function previewDraft(prompt, useSearch) {
+    const { draftBatch, search } = replies.current();
+    if (!draftBatch) return exampleReply(prompt);
+    const allowSearch = typeof useSearch === 'boolean' ? useSearch : automation().search;
+    if (!allowSearch || !search) return draftReply(prompt, draftBatch);
+    const [draft] = await draftWithOptionalResearch([prompt], draftBatch, search);
+    return draft;
   }
 
   function draftForOperator(prompt, useSearch) {
@@ -372,7 +383,7 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
         if (pathname === '/ops/x/chat/poll') return send(200, await pollChat());
         if (pathname === '/ops/collection/run') return send(200, await collection.collect());
         if (pathname === '/ops/preview') {
-          return send(200, { draft: await draftForOperator(inputText(body.text), body.search) });
+          return send(200, { draft: await previewDraft(inputText(body.text), body.search) });
         }
         const match = pathname.match(/^\/ops\/inbox\/([a-z0-9:]+)\/(draft|publish|delete|auto-publish-test)$/);
         if (match) return send(200, await manageItem(match[1], match[2], body));
