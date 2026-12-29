@@ -8,7 +8,7 @@ export function collectionSettings(env) {
   return { minutes, limit };
 }
 
-export function createCollection({ minutes, limit, store, pollX, preparePrompt, busyItems, draftBatch }) {
+export function createCollection({ minutes, limit, store, pollX, preparePrompt, busyItems, draftBatch, publishDraft }) {
   let running = false;
   let last = null;
 
@@ -20,8 +20,9 @@ export function createCollection({ minutes, limit, store, pollX, preparePrompt, 
     if (!minutes) throw new HttpError(409, '예약 수집을 설정해 주세요.');
     if (running) throw new HttpError(409, '이미 멘션을 수집하고 있습니다.');
     running = true;
-    const result = { x: 0, baseline: false, more: false, drafts: 0, errors: [] };
+    const result = { x: 0, baseline: false, more: false, drafts: 0, instagramPublished: 0, errors: [] };
     const batch = [];
+    const saved = [];
     const deferredUntil = () => Date.now() + 30 * 60 * 1000;
     try {
       store.cleanup();
@@ -58,11 +59,20 @@ export function createCollection({ minutes, limit, store, pollX, preparePrompt, 
         try {
           const drafts = await draftBatch(batch.map(({ prompt }) => prompt));
           for (const [index, item] of batch.entries()) {
-            result.drafts += store.saveDraft(item.id, item.prompt, drafts[index]);
+            if (store.saveDraft(item.id, item.prompt, drafts[index])) saved.push(item.id);
           }
         } catch (error) {
           for (const item of batch) store.deferDraft(item.id, deferredUntil());
           result.errors.push(report(error, '초안을 저장하지 못했습니다.'));
+        }
+      }
+      result.drafts = saved.length;
+      for (const id of publishDraft ? saved : []) {
+        try {
+          if (await publishDraft(id)) result.instagramPublished++;
+        } catch (error) {
+          const message = report(error, 'Instagram 답글을 자동 게시하지 못했습니다.');
+          if (!result.errors.includes(message)) result.errors.push(message);
         }
       }
     } catch (error) {

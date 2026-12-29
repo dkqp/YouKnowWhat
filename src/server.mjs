@@ -37,6 +37,10 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
   const model = { key: env.OPENAI_API_KEY?.trim(), model: env.OPENAI_MODEL?.trim() || 'gpt-6-luna' };
   if (!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(model.model)) throw new Error('OPENAI_MODEL 형식을 확인해 주세요.');
   const draftBatch = options.draftBatch ?? (model.key ? createAgentDrafter({ ...model, python: env.LITELLM_PYTHON || undefined }) : null);
+  const testComment = env.IG_AUTO_PUBLISH_TEST_COMMENT_ID?.trim();
+  if (testComment && !externalId(testComment)) throw new Error('IG_AUTO_PUBLISH_TEST_COMMENT_ID에는 댓글 ID를 입력해 주세요.');
+  const instagramAuto = Boolean(env.IG_AUTO_PUBLISH === 'true' && publish.instagram && schedule.minutes && draftBatch && ig.ready && !testComment);
+  const autoPublishSince = Date.now();
   const expectedAuth = password ? `Basic ${Buffer.from(`operator:${password}`).toString('base64')}` : null;
   const busyItems = new Set();
   let polling = false;
@@ -44,6 +48,7 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
   let nextCleanup = 0;
   const collection = createCollection({ ...schedule, store, busyItems, preparePrompt, draftBatch,
     pollX: () => x.status() ? pollX() : null,
+    publishDraft: instagramAuto ? publishCollectedInstagramDraft : null,
   });
 
   const files = new Map([
@@ -114,6 +119,39 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
     }
   }
 
+  async function sendReply(item, value) {
+    const chatTest = item.platform === 'xchat';
+    const text = inputText(value, item.platform === 'x' ? 135 : 400);
+    if (!chatTest && /[@＠]|https?:|www\.|[a-z0-9-]+\.[a-z]{2,}\b/i.test(text)) {
+      throw new HttpError(400, '연결 시험의 답글은 링크나 추가 계정 멘션 없이 게시합니다.');
+    }
+    let send;
+    if (chatTest) send = await xChat.prepareReply(item, text);
+    else if (item.platform === 'x') send = await x.preparePublisher(item);
+    else {
+      if (!ig.ready || item.account !== env.IG_ACCOUNT_ID) throw new HttpError(409, 'Instagram 수신 계정과 게시 계정을 확인해 주세요.');
+      send = (value) => ig.publish(item, value);
+    }
+    if (!store.claim(item.id, text)) throw new HttpError(409, '이미 처리된 멘션입니다.');
+    try {
+      const posted = await send(text);
+      store.complete(item.id, posted);
+      return { posted };
+    } catch {
+      store.complete(item.id, null);
+      throw new HttpError(502, chatTest
+        ? 'DM 발송 결과를 확인하지 못했습니다. 중복 발송을 피하기 위해 X Chat의 테스트 대화에서 확인해 주세요.'
+        : '게시 성공을 확인하지 못했습니다. 중복을 피하기 위해 원글에서 결과를 확인해 주세요.');
+    }
+  }
+
+  async function publishCollectedInstagramDraft(id) {
+    const item = store.get(id);
+    if (item?.platform !== 'instagram' || item.status !== 'ready' || !item.comment || item.received < autoPublishSince) return false;
+    await sendReply(item, item.draft);
+    return true;
+  }
+
   async function manageItem(id, action, body) {
     const item = store.get(id);
     if (!item) throw new HttpError(404, '멘션을 찾을 수 없습니다.');
@@ -131,32 +169,17 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
         return { draft, prompt };
       }
       if (item.status !== 'ready') throw new HttpError(409, '먼저 원문을 불러와 답글을 검토해 주세요.');
+      if (action === 'auto-publish-test') {
+        if (!testComment || item.platform !== 'instagram' || item.comment !== testComment) {
+          throw new HttpError(409, '자동 게시 시험 대상 댓글이 아닙니다.');
+        }
+        return await sendReply(item, item.draft);
+      }
       const chatTest = item.platform === 'xchat';
       if (chatTest ? !sendChat : !publish[item.platform]) {
         throw new HttpError(409, chatTest ? '테스트 DM 발송이 꺼져 있습니다.' : '이 플랫폼의 실제 게시가 꺼져 있습니다.');
       }
-      const text = inputText(body.text, item.platform === 'x' ? 135 : 400);
-      if (!chatTest && /[@＠]|https?:|www\.|[a-z0-9-]+\.[a-z]{2,}\b/i.test(text)) {
-        throw new HttpError(400, '연결 시험의 답글은 링크나 추가 계정 멘션 없이 게시합니다.');
-      }
-      let send;
-      if (chatTest) send = await xChat.prepareReply(item, text);
-      else if (item.platform === 'x') send = await x.preparePublisher(item);
-      else {
-        if (!ig.ready || item.account !== env.IG_ACCOUNT_ID) throw new HttpError(409, 'Instagram 수신 계정과 게시 계정을 확인해 주세요.');
-        send = (value) => ig.publish(item, value);
-      }
-      if (!store.claim(id, text)) throw new HttpError(409, '이미 처리된 멘션입니다.');
-      try {
-        const posted = await send(text);
-        store.complete(id, posted);
-        return { posted };
-      } catch {
-        store.complete(id, null);
-        throw new HttpError(502, chatTest
-          ? 'DM 발송 결과를 확인하지 못했습니다. 중복 발송을 피하기 위해 X Chat의 테스트 대화에서 확인해 주세요.'
-          : '게시 성공을 확인하지 못했습니다. 중복을 피하기 위해 원글에서 결과를 확인해 주세요.');
-      }
+      return await sendReply(item, body.text);
     } finally {
       busyItems.delete(id);
     }
@@ -220,6 +243,7 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
       }
       if (pathname === '/ops/status' && req.method === 'GET') {
         return send(200, { x: { configured: x.configured, account: x.status() }, instagram: ig.ready, publish,
+          instagramAuto: { enabled: instagramAuto, testConfigured: Boolean(testComment) },
           xChat: { configured: xChat.configured, pinConfigured: xChat.pinConfigured, sendEnabled: sendChat },
           model: draftBatch ? 'claude-agent-sdk' : null, search: Boolean(model.key), collection: collection.status(),
         });
@@ -238,7 +262,7 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
         if (pathname === '/ops/preview') {
           return send(200, { draft: await draftForOperator(inputText(body.text), body.search === true) });
         }
-        const match = pathname.match(/^\/ops\/inbox\/([a-z0-9:]+)\/(draft|publish|delete)$/);
+        const match = pathname.match(/^\/ops\/inbox\/([a-z0-9:]+)\/(draft|publish|delete|auto-publish-test)$/);
         if (match) return send(200, await manageItem(match[1], match[2], body));
       }
       return send(404, { error: '요청한 페이지를 찾지 못했습니다.' });

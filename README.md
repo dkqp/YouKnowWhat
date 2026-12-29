@@ -60,6 +60,10 @@ Scheduled drafts, operator previews, and regeneration all use Claude Agent SDK t
 
 To publish later, use the operator screen to review and edit each draft. Use the individual publish button or select reviewed drafts and send them together. The buttons require `IG_ALLOW_PUBLISH=true` or `X_ALLOW_PUBLISH=true` for the respective platform. If a publish attempt leaves the result uncertain, check the original post before taking further action.
 
+Instagram automatic replies default to off. With `IG_ALLOW_PUBLISH=true`, `IG_AUTO_PUBLISH=true`, and scheduled collection enabled, the app can send a generated reply in the same run to a comment mention received after the current process started. Caption mentions and drafts outside that window stay available for review. An uncertain send is marked for review and the scheduler does not send that item again.
+
+To test a single saved Instagram comment, set `IG_AUTO_PUBLISH_TEST_COMMENT_ID` to its numeric comment ID. Keep `IG_ALLOW_PUBLISH` and `IG_AUTO_PUBLISH` off. In the authenticated operator API, send an empty JSON object to `POST /ops/inbox/<item-id>/auto-publish-test`. The route sends only the saved draft for the configured comment, and the test setting suppresses scheduled automatic posting. Remove the test setting after verification.
+
 ## Hosting and tests
 
 The HTTP server binds to loopback by default. For an external environment, set `PUBLIC_ORIGIN` to the public HTTPS origin, configure the reverse proxy, and set a contact email and operator password. The operator username is `operator`. Keep `.env` and the SQLite data directory off source control. X connection tokens are encrypted with `TOKEN_ENCRYPTION_KEY`. If you move the existing database to another host, keep its matching key or reconnect X on the new host.
