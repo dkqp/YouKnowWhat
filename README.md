@@ -21,6 +21,7 @@ Run `npm start` and open `http://localhost:8788/operator`. The built-in examples
 | Path | Purpose |
 | --- | --- |
 | `/` | Public landing page |
+| `/sources` | Public references for published Instagram replies, searchable by reply code |
 | `/privacy` | Privacy policy |
 | `/terms` | Terms of use |
 | `/data-deletion` | Data deletion instructions |
@@ -62,7 +63,7 @@ To publish later, open **계정 및 수집 → 공개 게시** (Accounts and col
 
 Instagram automatic replies default to off. With `IG_ALLOW_PUBLISH=true`, `IG_AUTO_PUBLISH=true`, scheduled collection enabled, and the Instagram public publishing switch on, the app can send a generated reply in the same run to a comment mention received after the current process started. The UI publishing switch alone enables manual publishing. Caption mentions and drafts outside that window stay available for review. An uncertain send is marked for review and the scheduler does not send that item again.
 
-Under **계정 및 수집 → Instagram 자동화** (Accounts and collection → Instagram automation), the operator can save a separate Instagram schedule, choose draft-only or automatic posting, and decide whether each automated draft should use web search. Saving this section takes over Instagram handling from the combined environment-driven schedule. Automatic posting requires the Instagram public publishing switch and is limited to comment mentions received after that mode was enabled. Drafts already awaiting review stay in the inbox. Instagram publishing can include up to two stored source URLs when they fit in the 400-character reply. The operator can override the link preference for a reviewed draft.
+Under **계정 및 수집 → Instagram 자동화** (Accounts and collection → Instagram automation), the operator can save a separate Instagram schedule, choose draft-only or automatic posting, and decide whether each automated draft should use web search. Saving this section takes over Instagram handling from the combined environment-driven schedule. Automatic posting requires the Instagram public publishing switch and is limited to comment mentions received after that mode was enabled. Drafts already awaiting review stay in the inbox. Instagram replies with source sharing enabled receive a short code. Add the public `/sources` URL to the bot's Instagram profile so readers can look up that reply's references. The operator can override source sharing for a reviewed draft.
 
 To test a single saved Instagram comment, set `IG_AUTO_PUBLISH_TEST_COMMENT_ID` to its numeric comment ID. Keep `IG_ALLOW_PUBLISH` and `IG_AUTO_PUBLISH` off. In the authenticated operator API, send an empty JSON object to `POST /ops/inbox/<item-id>/auto-publish-test`. The route sends only the saved draft for the configured comment, and the test setting suppresses scheduled automatic posting. Remove the test setting after verification.
 

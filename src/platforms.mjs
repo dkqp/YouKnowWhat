@@ -16,6 +16,7 @@ export function instagram(config, fetcher) {
   const appSecretProof = config.secret && config.token
     ? createHmac('sha256', config.secret).update(config.token).digest('hex')
     : null;
+  let cachedProfile;
   return {
     ready,
     verify(params) {
@@ -71,6 +72,23 @@ export function instagram(config, fetcher) {
       const response = await apiJson(`${base}/mentions`, { method: 'POST', headers, body }, 'Instagram', fetcher);
       if (!externalId(response.id)) throw new HttpError(502, 'Instagram이 새 답글 ID를 반환하지 않았습니다.');
       return response.id;
+    },
+    async profileLinksTo(target) {
+      if (!ready) return false;
+      if (!cachedProfile || Date.now() >= cachedProfile.expires) {
+        const url = new URL(base);
+        url.searchParams.set('fields', 'website');
+        url.searchParams.set('appsecret_proof', appSecretProof);
+        try {
+          const { website } = await apiJson(url, { headers, timeout: 3500 }, 'Instagram', fetcher);
+          const profile = typeof website === 'string' && URL.canParse(website) ? new URL(website) : null;
+          cachedProfile = { profile, expires: Date.now() + 60000 };
+        } catch {
+          return false;
+        }
+      }
+      const { profile } = cachedProfile;
+      return Boolean(profile?.origin === target.origin && profile.pathname.replace(/\/$/, '') === target.pathname);
     },
   };
 }

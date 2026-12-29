@@ -60,6 +60,27 @@ textarea { display: block; resize: vertical; width: 100%; min-height: 82px; marg
 output { display: block; margin: 14px 0 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .status:empty { display: none; }
 [hidden] { display: none !important; }
+.source-page { min-height: 100svh; background: #241b16; color: var(--paper); }
+.source-page a:hover { color: #fa8051; }
+.source-page .site-header, .source-page .site-footer { max-width: 840px; border-color: #60493a; }
+.source-page .site-footer { color: #e4d8c7; }
+.source-main { max-width: 840px; margin: 0 auto; padding: clamp(30px, 7vw, 66px) clamp(20px, 5vw, 36px); }
+.source-main h1 { margin: 0 0 26px; font: bold clamp(48px, 10vw, 88px)/.94 Georgia, serif; letter-spacing: -.062em; }
+.source-main h1 span { color: #fa8051; }
+.source-search { margin-bottom: 36px; }
+.source-search label { display: block; margin-bottom: 10px; font-size: 15px; color: #e4d8c7; }
+.source-search > div { display: flex; gap: 9px; flex-wrap: wrap; }
+.source-search input { min-width: 0; width: 13ch; padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px; background: var(--white); color: var(--ink); letter-spacing: .05em; text-transform: uppercase; }
+.source-results h2 { margin: 0 0 14px; font-size: 20px; }
+.source-list { padding: 0; list-style: none; margin: 0; }
+.source-list li { padding: 13px 0; border-top: 1px solid #60493a; line-height: 1.55; overflow-wrap: anywhere; }
+.source-list li:last-child { border-bottom: 1px solid #60493a; }
+.source-list li > span { display: block; color: #e4d8c7; font-size: 13px; margin-top: 2px; }
+.source-recent { display: flex; align-items: baseline; column-gap: 15px; flex-wrap: wrap; text-decoration: none; }
+.source-recent:hover span:last-child { text-decoration: underline; }
+.source-code { font: 600 .83em ui-monospace, monospace; letter-spacing: .045em; color: #ffb486; white-space: nowrap; }
+.source-empty { color: #e4d8c7; line-height: 1.6; }
+.source-back { display: inline-block; margin-top: 20px; font-size: 14px; }
 @media (max-width: 730px) {
   .site-header, .site-footer { padding: 20px; }
   .inner { padding: 28px 20px 40px; }
