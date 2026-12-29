@@ -10,6 +10,7 @@
 | 앱 아이콘 | [1024×1024 PNG](assets/app-icon.png) |
 | Website | `https://<운영 도메인>/` |
 | Privacy Policy | `https://<운영 도메인>/privacy` |
+| Terms of Service URL | `https://<운영 도메인>/terms` |
 | Data Deletion Instructions URL | `https://<운영 도메인>/data-deletion` |
 | Instagram webhook callback | `https://<운영 도메인>/webhooks/instagram` |
 | Instagram verify token | `.env`의 `META_VERIFY_TOKEN` 값 |
@@ -24,13 +25,15 @@
 
 ## Instagram 연결
 
-일반 Instagram 계정은 앱의 **계정 유형 및 도구 → 프로페셔널 계정으로 전환**에서 Creator 또는 Business로 바꿀 수 있다. 아래 Facebook Login 방식에는 권한이 있는 Facebook 페이지를 연결한다. [Meta 계정 전환 안내](https://business-auth.facebook.com/business/learn/lessons/setting-up-instagram-business-account) · [Meta 페이지 연결 안내](https://www.facebook.com/business/help/connect-instagram-to-page)
+Facebook 페이지 없이 **Instagram API with Unified Login**으로 연결할 수 있다. Meta 앱을 소유할 비즈니스 포트폴리오와 Instagram Creator 또는 Business 계정이 필요하다. 일반 Instagram 계정은 **계정 유형 및 도구 → 프로페셔널 계정으로 전환**에서 전환한다. [Unified Login 개요](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-unified-login) · [Meta 계정 전환 안내](https://business-auth.facebook.com/business/learn/lessons/setting-up-instagram-business-account)
 
-1. Facebook 페이지에 연결한 Instagram Business 또는 Creator 봇 프로필을 준비한다. [Meta 앱 대시보드](https://developers.facebook.com/apps/)에서 Instagram API with Facebook Login 경로를 설정한다. 현재 시제품은 이 로그인 경로의 `graph.facebook.com` API를 사용한다. [Meta 멘션 개요](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-facebook-login/mentions)
-2. Instagram의 `mentions` 웹훅을 위 callback과 확인 문자열로 설정한다. Meta 앱 비밀값과 확인 문자열, Graph 계정 ID, `@`를 뺀 봇 계정 이름을 환경값에 넣는다. Meta의 Facebook Login 설치 문서에 따라 연결 페이지에도 앱을 구독시킨다. `POST /{page-id}/subscribed_apps`에는 해당 Page access token과 `pages_manage_metadata`가 필요하다. 웹훅 시험은 앱 모드와 권한 수준의 영향을 받는다. [웹훅 설정](https://developers.facebook.com/docs/graph-api/webhooks/getting-started/webhooks-for-instagram/)
-3. Meta 개발 도구에서 해당 앱과 페이지에 권한이 있는 Facebook 사용자 토큰을 발급받아 `IG_ACCESS_TOKEN`에 넣는다. Mentions Reference에 따라 `instagram_basic`, `instagram_manage_comments`, `pages_read_engagement`와 댓글 멘션의 `pages_show_list`를 검토한다. Business Manager로 페이지 역할을 받았다면 문서가 추가 권한 조건을 제시한다. 연결은 운영자가 소유한 한 계정으로 시험한다. 토큰 유효 기간과 갱신 방식은 발급한 토큰 유형에서 확인한다. [멘션 작성 Reference](https://developers.facebook.com/documentation/instagram-platform/instagram-graph-api/reference/ig-user/mentions)
-4. 다른 공개 테스트 계정으로 게시물 캡션이나 댓글에 `@봇핸들 코알라가 왜 술을 잘 마실까?`를 쓴다. `/operator`에서 목록을 새로고침한 뒤 멘션을 열고 초안을 확인한다. 댓글 멘션은 원댓글 아래 답글, 캡션 멘션은 원게시물 댓글로 시험한다. 시제품은 글 맨 앞에서 봇을 직접 부르는 문구를 받는다. 공개 게시물 기반의 멘션 경로를 시험하며, 비공개 글과 Stories는 문서상 이 경로에 들어오지 않는다. [멘션 처리 예시](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-facebook-login/mentions)
-5. 게시 권한과 실제 동작을 시험할 때만 `IG_ALLOW_PUBLISH=true`로 재시작하고 운영 화면에서 해당 답글을 게시한다. 공개 운영 권한 심사에는 이 흐름과 요청 권한별 실제 동작을 녹화한다. 앱 대시보드에서 필요한 심사·인증 범위를 확인한다. [Meta App Review](https://developers.facebook.com/documentation/resp-plat-initiatives/individual-processes/app-review)
+1. [Meta 앱 대시보드](https://developers.facebook.com/apps/)에서 비즈니스 포트폴리오 소유 앱을 만들거나 연다. **Use cases → Manage messaging & content on Instagram → Customize → API setup with Unified login**으로 들어간다. [Unified Login 설정](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-unified-login/get-started)
+2. **Configure your app → Create new configuration → Edit permissions**에서 `instagram_basic`과 `instagram_manage_comments`를 확인한다. Meta 기본 구성에서 `instagram_manage_messages`는 필수다. 선택 항목인 광고 권한과 `instagram_content_publish`는 이번 시험에서 해제한다. **Use this configuration**을 눌러 Configuration ID가 표시되는지 확인한다. [구성 만들기](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-unified-login/get-started#configuration) · [권한 목록](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-unified-login/permissions)
+3. 구성 저장 후 개발 모드에서 **Generate access tokens → Add account**로 봇 계정을 Instagram Tester로 초대한다. 그 계정으로 Instagram 웹의 **Settings → Website permissions → Apps and websites → Tester Invites**에서 수락한 뒤 콘솔에서 **Generate token**을 누른다. 대시보드에서 테스트 토큰을 발급하는 동안 이 단계가 활성화되어 있다면 Redirect URL은 비워 둔다. 자체 로그인 버튼을 연결할 때는 Meta의 HTTPS 리디렉션 절차를 따른다. 테스트 토큰을 로컬 `.env`의 `IG_ACCESS_TOKEN`에, Meta 앱의 App Secret을 `META_APP_SECRET`에 설정한다. 토큰으로 `GET /me/assigned_instagram_accounts?fields=id,username`을 조회해 봇의 숫자 계정 ID를 `IG_ACCOUNT_ID`에 설정하고, `IG_HANDLE`에는 `@`를 뺀 핸들을 사용한다. [테스트 토큰과 계정 ID](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-unified-login/get-started)
+4. **Configure webhooks**에서 공개 HTTPS callback과 로컬 `META_VERIFY_TOKEN`을 입력해 검증하고 `mentions`를 선택한다. 계정도 구독해야 한다. Unified Login에서는 해당 토큰으로 `graph.facebook.com`의 `POST /{instagram-account-id}/subscribed_apps`에 `subscribed_fields=mentions`를 보낸다. [웹훅 설치](https://developers.facebook.com/documentation/instagram-platform/webhooks/setup) · [웹훅 필드](https://developers.facebook.com/documentation/instagram-platform/webhooks/fields)
+5. `IG_ALLOW_PUBLISH=false`로 실행하고, 앱 역할이 있는 별도 공개 테스트 계정으로 다른 사람의 공개 게시물에 `@봇핸들 코알라가 왜 술을 잘 마실까?`로 시작하는 댓글을 단다. `/operator`에서 **지금 수집하고 초안 만들기**를 눌러 실제 원문과 초안을 확인한다. 댓글 멘션의 답글은 원댓글 아래에 달린다. 별도 게시 시험은 플래그를 켜고 운영 화면에서 초안을 승인할 때 진행한다. [멘션 수신과 답글](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-facebook-login/mentions)
+
+콘솔 샘플 알림과 실제 멘션은 별도로 시험한다. 앱 역할과 권한 수준에 따라 실제 알림이 제한될 수 있다. 공개 운영 전 필요한 권한과 심사 범위를 앱 대시보드에서 확인한다. [웹훅 시험](https://developers.facebook.com/documentation/instagram-platform/webhooks/setup) · [Meta App Review](https://developers.facebook.com/documentation/instagram-platform/app-review)
 
 ## X 연결
 
