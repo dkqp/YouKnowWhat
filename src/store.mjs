@@ -95,6 +95,13 @@ export function openStore(path, encryptionKey) {
       if (value === null) deleteValue.run('reply-settings');
       else setValue.run('reply-settings', JSON.stringify(value));
     },
+    loadPublishing(platform) {
+      const saved = getValue.get(`publish:${platform}`)?.value;
+      return saved === undefined ? null : saved === 'true';
+    },
+    savePublishing(platform, enabled) {
+      setValue.run(`publish:${platform}`, String(enabled));
+    },
     canSaveToken: Boolean(key),
     getToken() {
       const value = getValue.get('x-token')?.value;
