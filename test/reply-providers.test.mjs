@@ -262,6 +262,10 @@ test('OpenAI searches share the app budget and settle the fee and token usage', 
   const route = '/ops/reply-settings';
   assert.equal((await preview()).draft.sources.length, 1);
   assert.equal((await request(route)).monthlySpend.providers.openai.usedUsd, 0.012005);
+  const { rows } = await request('/ops/usage');
+  assert.deepEqual(rows.map(({ platform, provider, operation, calls, input, output, usd }) => ({
+    platform, provider, operation, calls, input, output, usd,
+  })), [{ platform: 'preview', provider: 'openai', operation: 'search', calls: 1, input: 1100, output: 200, usd: 0.012005 }]);
   await request(route, { openaiMonthlyUsd: 0.03 });
   assert.equal((await preview()).draft.sources.length, 0);
   assert.equal(searches, 1);

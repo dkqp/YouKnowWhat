@@ -2,12 +2,14 @@ import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { HttpError, ServiceLimitError, externalId, matches, readBody, readJson } from './http.mjs';
+import { adminPage, createOperatorAuth } from './operator-auth.mjs';
 import { collectionSettings, createCollection } from './collection.mjs';
 import { instagram, xPlatform } from './platforms.mjs';
 import { renderPublicSources } from './public-sources.mjs';
 import { createReplySettings } from './reply-settings.mjs';
 import { exampleReply, publicSourceLinks } from './replies.mjs';
 import { inboxRetentionMs, openStore } from './store.mjs';
+import { createUsage } from './usage.mjs';
 import { xChatTest } from './x-chat.mjs';
 
 export function buildApp(env = process.env, fetcher = fetch, options = {}) {
@@ -30,6 +32,10 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
   }
   const publicSiteHref = publicSite.href.replaceAll('&', '&amp;').replaceAll('"', '&quot;');
   const sourcesPage = new URL('/sources', publicSite);
+  const admin = env.PUBLIC_ADMIN_ENABLED === 'true' && publicSite.protocol === 'https:'
+    ? createOperatorAuth(env.ADMIN_DB_PATH || './data/admin.sqlite') : null;
+  const publicAdminOrigin = admin ? publicSite.origin : null;
+  const directAdmin = publicAdminOrigin === base.origin;
   const graphVersion = env.IG_GRAPH_VERSION || 'v26.0';
   if (!/^v\d+\.\d+$/.test(graphVersion)) throw new Error('IG_GRAPH_VERSION 형식을 확인해 주세요.');
   const schedule = collectionSettings(env);
@@ -61,7 +67,8 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
   const xAutoBasis = xAutoApproved ? 'written-approval'
     : env.X_AUTO_REPLY_POLICY === 'developer-guidelines' ? 'developer-guidelines' : null;
   const chatAutoApproved = env.X_CHAT_AUTO_REPLY_APPROVED === 'true';
-  const replies = createReplySettings(env, store, fetcher, options.draftBatch);
+  const usage = createUsage(store);
+  const replies = createReplySettings(env, store, fetcher, options.draftBatch, usage);
   const testComment = env.IG_AUTO_PUBLISH_TEST_COMMENT_ID?.trim();
   if (testComment && !externalId(testComment)) throw new Error('IG_AUTO_PUBLISH_TEST_COMMENT_ID에는 댓글 ID를 입력해 주세요.');
   const instagramAutoAllowed = Boolean(env.IG_AUTO_PUBLISH === 'true' && publishDefaults.instagram && schedule.minutes && ig.ready && !testComment);
@@ -88,9 +95,9 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
   let pollingChat = false;
   let lastChat = null;
   let nextCleanup = 0;
-  const collectionOptions = { limit: schedule.limit, store, busyItems, preparePrompt };
+  const collectionOptions = { limit: schedule.limit, store, busyItems, preparePrompt, runDrafts: usage.run };
   const legacyPlatforms = () => [!savedAutomation && 'instagram', !savedX && 'x', !savedChat && 'xchat'].filter(Boolean);
-  const collection = createCollection({ ...schedule, store, busyItems, preparePrompt, getDraftBatch: () => replies.current().draftBatch,
+  const collection = createCollection({ ...schedule, ...collectionOptions, getDraftBatch: () => replies.current().draftBatch,
     pollX: (options) => !savedX && x.status() ? pollX(options) : null,
     pending: (now, limit) => store.pending(now, limit, legacyPlatforms()),
     publishDraft: instagramAutoAllowed ? (id) => !savedAutomation && publishCollectedInstagramDraft(id, autoPublishSince) : null,
@@ -326,7 +333,7 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
       if (action === 'draft') {
         const prompt = await preparePrompt(item, true);
         if (!prompt) return { ignored: true };
-        const draft = await draftForOperator(prompt, item.platform === 'xchat' ? false : body.search);
+        const draft = await usage.run(item, () => draftForOperator(prompt, item.platform === 'xchat' ? false : body.search));
         if (draft) store.saveDraft(id, prompt, draft);
         else store.savePrompt(id, prompt);
         return { draft, prompt };
@@ -349,7 +356,7 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
     }
   }
 
-  const server = createServer(async (req, res) => {
+  const server = createServer(async (req, res, surface) => {
     const send = (status, value, mime = 'application/json; charset=utf-8') => {
       res.writeHead(status, { 'Content-Type': mime });
       res.end(typeof value === 'string' ? value : JSON.stringify(value));
@@ -362,12 +369,36 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
       if (local && req.headers.host !== base.host) throw new HttpError(421, `이 앱은 ${base.origin}에서 열어 주세요.`);
       const url = new URL(req.url, base.origin);
       const { pathname } = url;
+      const publicAdmin = surface === 'public-admin' || (surface === undefined && directAdmin);
+      const tailnet = surface === 'tailnet';
       const privateRoute = ['/operator', '/operator.js', '/operator.css'].includes(pathname) || pathname.startsWith('/ops/') || pathname.startsWith('/auth/');
-      if (privateRoute && expectedAuth && !matches(req.headers.authorization ?? '', expectedAuth)) {
+      const html = 'text/html; charset=utf-8';
+      const redirect = (location) => { res.writeHead(303, { Location: location }); res.end(); };
+      if (pathname === '/admin/login') {
+        if (!publicAdmin || !admin?.username()) return send(404, { error: '요청한 페이지를 찾지 못했습니다.' });
+        if (req.method === 'GET') return admin.session(req) ? redirect('/operator') : send(200, adminPage(), html);
+        if (req.method !== 'POST') return send(405, { error: '허용되지 않은 요청입니다.' });
+        if (req.headers.origin !== publicAdminOrigin) throw new HttpError(403, '운영 페이지에서 로그인해 주세요.');
+        try {
+          await admin.login(req, res);
+          return redirect('/operator');
+        } catch (error) {
+          if (!(error instanceof HttpError)) throw error;
+          return send(error.status, adminPage(error.message), html);
+        }
+      }
+      if (publicAdmin && privateRoute) {
+        if (!admin?.username()) return send(404, { error: '요청한 페이지를 찾지 못했습니다.' });
+        if (pathname.startsWith('/auth/') && !directAdmin) return send(404, { error: '요청한 페이지를 찾지 못했습니다.' });
+        if (pathname !== '/operator.css' && !admin.session(req)) {
+          if (pathname === '/operator' && req.method === 'GET') return redirect('/admin/login');
+          return send(401, { error: '관리자로 로그인해 주세요.' });
+        }
+      } else if (privateRoute && expectedAuth && !matches(req.headers.authorization ?? '', expectedAuth)) {
         res.setHeader('WWW-Authenticate', 'Basic realm="You know what?", charset="UTF-8"');
         return send(401, { error: '운영자 로그인이 필요합니다.' });
       }
-      if (privateRoute && req.method === 'POST' && req.headers.origin && req.headers.origin !== base.origin) {
+      if (privateRoute && req.method === 'POST' && ((publicAdmin || req.headers.origin) && req.headers.origin !== (publicAdmin ? publicAdminOrigin : base.origin))) {
         throw new HttpError(403, '서비스 주소에서 운영 요청을 보내 주세요.');
       }
       if (Date.now() >= nextCleanup) {
@@ -430,12 +461,42 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
         });
       }
       if (pathname === '/ops/reply-settings' && req.method === 'GET') return send(200, replies.view());
+      if (pathname === '/ops/usage' && req.method === 'GET') {
+        const report = usage.view(url.searchParams.get('month'));
+        const accounts = {
+          instagram: [env.IG_ACCOUNT_ID, env.IG_HANDLE],
+          x: [env.X_BOT_USER_ID, x.status()],
+          xchat: [env.X_CHAT_BOT_USER_ID || env.X_BOT_USER_ID, env.X_CHAT_BOT_HANDLE],
+        };
+        return send(200, { ...report, rows: report.rows.map(row => {
+          const [id, handle] = accounts[row.platform] ?? [];
+          return { ...row, accountLabel: row.account === id && handle ? '@' + handle.replace(/^@/, '') : row.account };
+        }) });
+      }
+      if (pathname === '/ops/admin' && req.method === 'GET') {
+        return send(200, { username: admin?.username(), publicSession: publicAdmin,
+          initialAvailable: Boolean(admin && tailnet && admin.initialAvailable()) });
+      }
       if (pathname === '/ops/inbox' && req.method === 'GET') {
         return send(200, { items: store.all().map(({ actor, event_at, ...item }) => item) });
       }
       if (req.method === 'POST' && pathname.startsWith('/ops/')) {
         const body = await readJson(req);
         if (pathname === '/ops/reply-settings') return send(200, replies.save(body));
+        if (pathname === '/ops/admin/initial' && admin && tailnet) {
+          if (req.headers.origin !== base.origin) throw new HttpError(403, '운영 페이지에서 요청해 주세요.');
+          return send(200, admin.claimInitial());
+        }
+        if (pathname === '/ops/admin/password' && admin && (publicAdmin || tailnet)) {
+          if (req.headers.origin !== (publicAdmin ? publicAdminOrigin : base.origin)) throw new HttpError(403, '운영 페이지에서 요청해 주세요.');
+          await admin.change(body);
+          if (publicAdmin) admin.logout(req, res);
+          return send(200, { changed: true });
+        }
+        if (pathname === '/ops/admin/logout' && admin && publicAdmin) {
+          admin.logout(req, res);
+          return send(200, { loggedOut: true });
+        }
         if (pathname === '/ops/instagram-automation') {
           const { mode, minutes, search, includeSources } = body;
           if (!['manual', 'draft', 'publish'].includes(mode) || !Number.isInteger(minutes) || minutes < 1 || minutes > 60
@@ -491,6 +552,7 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
           return send(200, { platform, enabled });
         }
         if (pathname === '/ops/x/connect') {
+          if (publicAdmin && !directAdmin) return send(200, { operatorUrl: new URL('/operator#accounts/x', base).href });
           const { url: authorizationUrl, state } = x.begin();
           res.setHeader('Set-Cookie', `ykw_x_state=${state}; Path=/auth/x/callback; Max-Age=600; HttpOnly; SameSite=Lax${base.protocol === 'https:' ? '; Secure' : ''}`);
           return send(200, { url: authorizationUrl });
@@ -507,7 +569,7 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
         }
         if (pathname === '/ops/collection/run') return send(200, await collection.collect());
         if (pathname === '/ops/preview') {
-          return send(200, { draft: await previewDraft(inputText(body.text), body.search) });
+          return send(200, { draft: await usage.run({ platform: 'preview', account: '' }, () => previewDraft(inputText(body.text), body.search)) });
         }
         const match = pathname.match(/^\/ops\/inbox\/([a-z0-9:]+)\/(draft|publish|delete|auto-publish-test)$/);
         if (match) return send(200, await manageItem(match[1], match[2], body));

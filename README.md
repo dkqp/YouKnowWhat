@@ -25,7 +25,7 @@ Run `npm start` and open `http://localhost:8788/operator`. The built-in examples
 | `/privacy` | Privacy policy |
 | `/terms` | Terms of use |
 | `/data-deletion` | Data deletion instructions |
-| `/operator` | Filtered review inbox, reply previews, reply settings, and account controls |
+| `/operator` | Filtered review inbox, reply previews, settings, API usage, and account controls |
 | `/webhooks/instagram` | Meta webhook verification and Instagram mention notifications |
 | `/auth/x/callback` | X OAuth 2.0 PKCE callback |
 | `/healthz` | Health check |
@@ -95,6 +95,12 @@ Platform delivery has a separate limit. If X reports insufficient API credits or
 
 The HTTP server binds to loopback by default. For an external environment, set `PUBLIC_ORIGIN` to the public HTTPS origin, configure the reverse proxy, and set a contact email and operator password. The operator username is `operator`. Keep `.env` and the SQLite data directory off source control. X connection tokens are encrypted with `TOKEN_ENCRYPTION_KEY`. If you move the existing database to another host, keep its matching key or reconnect X on the new host.
 
-If the operator is behind a separate private ingress, set `PUBLIC_SITE_ORIGIN` to the public HTTPS origin used by the **공개 페이지** (Public site) link. Configure the public ingress to expose only the public routes.
+If the operator is behind a separate private ingress, set `PUBLIC_SITE_ORIGIN` to the public HTTPS origin used by the **공개 페이지** (Public site) link. Use `publicIngress` from `src/public-ingress.mjs` for the separate public listener. Its optional operator routes require the app's public administrator session. An owner-authenticated private listener can pass the trusted `tailnet` surface to enable initial-password retrieval. That surface must come from the server-side listener and verified owner identity.
+
+### Administrator and API usage
+
+Enable `PUBLIC_ADMIN_ENABLED=true` on the public HTTPS instance and run `node --env-file-if-exists=.env scripts/create-admin.mjs admin` as the application owner. The command prints a status only. Read the initial password from the owner-only `ADMIN_DB_PATH.initial` file (by default `data/admin.sqlite.initial`) or retrieve it once in **관리자 계정** on the owner-authenticated private console. Protect and back up `ADMIN_DB_PATH` separately from the inbox database. Use `/admin/login` to sign in and **관리자 계정** to change the username or password. Existing sessions expire after a credential change. When X OAuth is configured with a separate private origin, the public operator sends the operator to that private origin for reconnection.
+
+**API 사용량** shows requests, reported tokens and metered costs grouped by connection, account, provider, model and task. The period follows Korea Standard Time. This dashboard measures the model and web search requests made by this deployment. Shared-key activity from other apps and social-platform charges are outside its ledger. Tavily search calls show without pricing. Costs already tracked by the monthly budget before connection breakdown are shown as a separate amount.
 
 Run `npm test` to check draft validation, collection, search, and review using mocked platform and model responses.

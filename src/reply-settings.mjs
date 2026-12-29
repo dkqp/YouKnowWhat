@@ -15,7 +15,7 @@ function searchMode({ replyMode, webSearch }) {
   return replyMode === 'openrouter' ? 'tavily' : 'openai';
 }
 
-export function createReplySettings(env, store, fetcher, draftOverride) {
+export function createReplySettings(env, store, fetcher, draftOverride, usage) {
   const defaults = {
     replyMode: env.REPLY_MODE?.trim() || 'openai',
     openaiModel: env.OPENAI_MODEL?.trim() || 'gpt-6-luna',
@@ -35,7 +35,7 @@ export function createReplySettings(env, store, fetcher, draftOverride) {
   const modelQuota = new Map();
   const searchQuota = new Map();
   let lastFallback = null;
-  const budget = createReplyBudget(store, provider => (current?.values ?? defaults)[`${provider}MonthlyUsd`]);
+  const budget = createReplyBudget(store, provider => (current?.values ?? defaults)[`${provider}MonthlyUsd`], Date.now, usage);
 
   function withQuotaFallback(primary, providers, alternate, otherwise, fallbackName, quotaUntil) {
     let alternateRetryAt = 0;
@@ -101,7 +101,10 @@ export function createReplySettings(env, store, fetcher, draftOverride) {
     let draftBatch = replyMode === 'mechanical' ? mechanical : agentDraft;
     const searches = {
       openai: keys.openai && ((prompt) => researchReply(prompt, { key: keys.openai, model: openaiModel, fetcher, budget })),
-      tavily: keys.tavily && ((prompt) => tavilyResearchReply(prompt, { key: keys.tavily, fetcher })),
+      tavily: keys.tavily && ((prompt) => {
+        usage?.begin('tavily', 'search');
+        return tavilyResearchReply(prompt, { key: keys.tavily, fetcher });
+      }),
     };
     let search = agentDraft && searches[provider];
     if (agentDraft && quotaFallback) {

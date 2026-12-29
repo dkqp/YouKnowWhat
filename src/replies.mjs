@@ -83,7 +83,7 @@ export async function researchReply(input, { key, model, fetcher, budget }) {
     instructions: researchInstructions,
     tools: [{ type: 'web_search' }], max_tool_calls: 2,
   });
-  const settle = budget?.reserve('openai', estimatedReplyMicros('openai', model, Buffer.byteLength(body), 1000, 2));
+  const settle = budget?.reserve('openai', estimatedReplyMicros('openai', model, Buffer.byteLength(body), 1000, 2), { operation: 'search', model });
   let output;
   try {
     output = await apiJson('https://api.openai.com/v1/responses', {
@@ -95,7 +95,7 @@ export async function researchReply(input, { key, model, fetcher, budget }) {
     throw error;
   }
   const items = output.output ?? [];
-  settle?.(openAIReplyMicros(model, output.usage, items.filter(item => item.type === 'web_search_call').length));
+  settle?.(openAIReplyMicros(model, output.usage, items.filter(item => item.type === 'web_search_call').length), output.usage);
   const found = new Map();
   const texts = [];
   for (const item of items) {

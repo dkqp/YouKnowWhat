@@ -15,6 +15,8 @@
       <a href="#inbox" data-view="inbox" aria-current="page"><span aria-hidden="true">▤</span>검토함</a>
       <a href="#preview" data-view="preview"><span aria-hidden="true">✧</span>미리보기</a>
       <a href="#settings" data-view="settings"><span aria-hidden="true">☷</span>답글 설정</a>
+      <a href="#usage" data-view="usage"><span aria-hidden="true">▥</span>API 사용량</a>
+      <a href="#security" data-view="security"><span aria-hidden="true">◎</span>관리자 계정</a>
       <a href="#accounts" data-view="accounts"><span aria-hidden="true">⌁</span>계정 및 수집</a>
     </nav>
     <a class="public-link" href="%%PUBLIC_SITE_HREF%%">공개 페이지 <span aria-hidden="true">↗</span></a>
@@ -177,6 +179,70 @@
           </section>
         </div>
       </form>
+    </section>
+
+    <section data-panel="usage" aria-label="API 사용량" hidden>
+      <dl class="console-metrics">
+        <div><dt>API 호출</dt><dd id="usage-calls">–</dd></div>
+        <div><dt>입력·출력 토큰</dt><dd id="usage-tokens">–</dd></div>
+        <div><dt>집계된 비용</dt><dd id="usage-cost">–</dd></div>
+      </dl>
+      <section class="console-card">
+        <div class="card-head usage-head">
+          <div><h2>연결별 사용 내역</h2><p>You know what?에서 시작한 AI·검색 호출 · 한국 시간</p></div>
+          <div class="inbox-filters usage-filters">
+            <label>월<select id="usage-period" aria-label="조회 월" disabled></select></label>
+            <label>연결<select id="usage-platform">
+              <option value="all">전체</option><option value="instagram">Instagram</option><option value="x">X</option>
+              <option value="xchat">X DM</option><option value="preview">미리보기</option>
+            </select></label>
+            <label>API<select id="usage-provider">
+              <option value="all">전체</option><option value="openai">OpenAI</option>
+              <option value="openrouter">OpenRouter</option><option value="tavily">Tavily</option>
+            </select></label>
+          </div>
+        </div>
+        <div class="usage-table-wrap" tabindex="0" aria-label="연결별 사용 내역 표">
+          <table class="usage-table">
+            <thead><tr><th scope="col">연결·계정</th><th scope="col">API·작업</th><th scope="col">호출</th>
+              <th scope="col">입력 / 출력</th><th scope="col">비용</th></tr></thead>
+            <tbody id="usage-rows"></tbody>
+          </table>
+        </div>
+        <p class="card-body note" id="usage-detail">사용량을 불러오는 중…</p>
+      </section>
+    </section>
+
+    <section data-panel="security" aria-label="관리자 계정" hidden>
+      <div class="console-columns settings-columns">
+        <section class="console-card">
+          <div class="card-head"><div><h2>로그인 정보 변경</h2><p id="admin-username">계정 확인 중</p></div></div>
+          <form class="card-body settings-form" id="admin-password">
+            <fieldset id="admin-fields" disabled>
+              <label class="setting-field">관리자 아이디<input id="admin-user-field" autocomplete="username" name="newUsername" required
+                minlength="3" maxlength="40" pattern="[a-z][a-z0-9._\-]{2,39}"></label>
+              <label class="setting-field">현재 비밀번호<input name="currentPassword" type="password" autocomplete="current-password" required></label>
+              <label class="setting-field">새 비밀번호<input name="newPassword" type="password" autocomplete="new-password" minlength="16" maxlength="256">
+                <small>16자 이상. 아이디만 변경하려면 비워 두세요. 저장하면 기존 공개 관리자 세션이 종료됩니다.</small>
+              </label>
+              <button class="primary" type="submit">로그인 정보 저장</button>
+            </fieldset>
+          </form>
+        </section>
+        <section class="console-card" id="admin-session" hidden>
+          <div class="card-head"><div><h2>접속 관리</h2><p id="admin-session-kind"></p></div></div>
+          <div class="card-body">
+            <button id="admin-logout" type="button" hidden>로그아웃</button>
+            <div id="admin-bootstrap" hidden>
+              <p class="note">초기 비밀번호는 한 번만 표시됩니다. 비밀번호 관리자에 저장한 뒤 공개 주소에서 로그인하세요.</p>
+              <button id="admin-bootstrap-button" type="button">초기 비밀번호 받기</button>
+              <label class="setting-field" id="admin-bootstrap-result" hidden>초기 비밀번호
+                <input id="admin-bootstrap-value" readonly autocomplete="off" spellcheck="false">
+              </label>
+            </div>
+          </div>
+        </section>
+      </div>
     </section>
 
     <section data-panel="accounts" aria-label="계정 및 수집" hidden>

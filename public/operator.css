@@ -258,3 +258,19 @@
   .entry-head time { width: 100%; }
   .card-head, .card-body, .inbox-entry, .account-row { padding-inline: 14px; }
 }
+
+.console.login-page { display: grid; grid-template-columns: 1fr; place-items: center; padding: 22px; }
+.login-card { width: min(100%, 420px); }
+.login-card h1 { margin: 5px 0 0; font-size: 25px; color: var(--dark); }
+.login-card .card-head { align-items: center; }
+.login-card .card-head a { color: var(--muted); font-size: 13px; }
+.usage-head { flex-wrap: wrap; }
+.usage-filters { flex-wrap: wrap; }
+.usage-table-wrap { overflow-x: auto; }
+.usage-table { border-collapse: collapse; min-width: 600px; width: 100%; font-variant-numeric: tabular-nums; }
+.usage-table th, .usage-table td { padding: 11px 16px; border-bottom: 1px solid var(--border); font-size: 13px; text-align: left; vertical-align: top; }
+.usage-table th { background: #f9f4ee; color: var(--muted); }
+.usage-table th:nth-child(n+3), .usage-table td:nth-child(n+3) { text-align: right; white-space: nowrap; }
+.usage-table td small { display: block; margin-top: 3px; color: var(--muted); }
+#usage-detail { margin: 0; }
+#admin-bootstrap-result { margin: 16px 0 0; }
