@@ -376,6 +376,8 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
       const redirect = (location) => { res.writeHead(303, { Location: location }); res.end(); };
       if (pathname === '/admin/login') {
         if (!publicAdmin || !admin?.username()) return send(404, { error: '요청한 페이지를 찾지 못했습니다.' });
+        // Native form submissions send a null Origin under no-referrer.
+        res.setHeader('Referrer-Policy', 'same-origin');
         if (req.method === 'GET') return admin.session(req) ? redirect('/operator') : send(200, adminPage(), html);
         if (req.method !== 'POST') return send(405, { error: '허용되지 않은 요청입니다.' });
         if (req.headers.origin !== publicAdminOrigin) throw new HttpError(403, '운영 페이지에서 로그인해 주세요.');
