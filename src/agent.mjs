@@ -67,7 +67,7 @@ function parseDrafts(result, count) {
   return Array.from({ length: count }, (_, number) => drafts.get(number));
 }
 
-export function createAgentDrafter({ key, model, python = defaultPython }, { agentQuery = query, startBridge = openBridge } = {}) {
+export function createAgentDrafter({ key, model, provider = 'openai', python = defaultPython }, { agentQuery = query, startBridge = openBridge } = {}) {
   return async (prompts, research) => {
     const cwd = await mkdtemp(join(tmpdir(), 'you-know-what-drafts-'));
     const childEnv = { HOME: cwd, PATH: process.env.PATH || '/usr/bin:/bin', LANG: 'en_US.UTF-8' };
@@ -76,11 +76,12 @@ export function createAgentDrafter({ key, model, python = defaultPython }, { age
     let timer;
     let conversation;
     try {
-      bridge = await startBridge({ key, model, python, cwd, childEnv });
+      if (provider === 'openai') bridge = await startBridge({ key, model, python, cwd, childEnv });
+      const gateway = bridge ?? { url: 'https://openrouter.ai/api', token: key };
       timer = setTimeout(() => abort.abort(), 90000);
       const sdkEnv = {
         ...childEnv, CLAUDE_CONFIG_DIR: join(cwd, '.claude'),
-        ANTHROPIC_BASE_URL: bridge.url, ANTHROPIC_AUTH_TOKEN: bridge.token,
+        ANTHROPIC_BASE_URL: gateway.url, ANTHROPIC_AUTH_TOKEN: gateway.token, ANTHROPIC_API_KEY: '',
         ANTHROPIC_DEFAULT_SONNET_MODEL: model, ANTHROPIC_DEFAULT_OPUS_MODEL: model, ANTHROPIC_DEFAULT_HAIKU_MODEL: model,
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1',
       };
@@ -108,7 +109,8 @@ export function createAgentDrafter({ key, model, python = defaultPython }, { age
     } catch (error) {
       if (error instanceof HttpError) throw error;
       if (abort.signal.aborted) throw new HttpError(504, '초안 생성 시간이 초과되었습니다.');
-      throw new HttpError(502, '초안을 만들지 못했습니다. OpenAI API 키, 모델 접근 권한과 사용량을 확인해 주세요.');
+      const providerLabel = provider === 'openrouter' ? 'OpenRouter' : 'OpenAI';
+      throw new HttpError(502, `초안을 만들지 못했습니다. ${providerLabel} API 키, 모델 접근 권한과 사용량을 확인해 주세요.`);
     } finally {
       clearTimeout(timer);
       conversation?.close();

@@ -5,7 +5,7 @@ import { HttpError, externalId, matches, readBody, readJson } from './http.mjs';
 import { createAgentDrafter } from './agent.mjs';
 import { collectionSettings, createCollection } from './collection.mjs';
 import { instagram, xPlatform } from './platforms.mjs';
-import { exampleReply, researchReply } from './replies.mjs';
+import { exampleReply, mechanicalReply, researchReply, tavilyResearchReply } from './replies.mjs';
 import { openStore } from './store.mjs';
 import { xChatTest } from './x-chat.mjs';
 
@@ -34,9 +34,31 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
     botId: env.X_BOT_USER_ID, testerId: env.X_CHAT_TEST_USER_ID }, fetcher, options.connectChat);
   const publish = { instagram: env.IG_ALLOW_PUBLISH === 'true', x: env.X_ALLOW_PUBLISH === 'true' };
   const sendChat = env.X_CHAT_ALLOW_SEND === 'true' && xChat.configured && xChat.pinConfigured;
-  const model = { key: env.OPENAI_API_KEY?.trim(), model: env.OPENAI_MODEL?.trim() || 'gpt-6-luna' };
-  if (!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(model.model)) throw new Error('OPENAI_MODEL 형식을 확인해 주세요.');
-  const draftBatch = options.draftBatch ?? (model.key ? createAgentDrafter({ ...model, python: env.LITELLM_PYTHON || undefined }) : null);
+  const replyMode = env.REPLY_MODE?.trim() || 'openai';
+  if (!['openai', 'openrouter', 'mechanical'].includes(replyMode)) throw new Error('REPLY_MODE는 openai, openrouter, mechanical 중 하나여야 합니다.');
+  const openai = { key: env.OPENAI_API_KEY?.trim(), model: env.OPENAI_MODEL?.trim() || 'gpt-6-luna' };
+  const searchMode = replyMode === 'mechanical' ? 'none' : env.WEB_SEARCH_PROVIDER?.trim() || (replyMode === 'openrouter' ? 'tavily' : 'openai');
+  if (!['openai', 'tavily', 'none'].includes(searchMode)) throw new Error('WEB_SEARCH_PROVIDER는 openai, tavily, none 중 하나여야 합니다.');
+  if ((replyMode === 'openai' || searchMode === 'openai') && !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(openai.model)) {
+    throw new Error('OPENAI_MODEL 형식을 확인해 주세요.');
+  }
+  const openrouter = { key: env.OPENROUTER_API_KEY?.trim(), model: env.OPENROUTER_MODEL?.trim() || '~deepseek/deepseek-flash-latest' };
+  if (replyMode === 'openrouter' && !/^[~@]?[A-Za-z0-9][A-Za-z0-9_.:/-]{0,159}$/.test(openrouter.model)) {
+    throw new Error('OPENROUTER_MODEL 형식을 확인해 주세요.');
+  }
+  const model = replyMode === 'openrouter' ? openrouter : openai;
+  const agentDraft = replyMode === 'mechanical' ? null : options.draftBatch ?? (model.key
+    ? createAgentDrafter({ ...model, provider: replyMode, python: env.LITELLM_PYTHON || undefined })
+    : null);
+  const fixedText = env.REPLY_FIXED_TEXT?.trim().normalize('NFC');
+  if (replyMode === 'mechanical' && fixedText && [...fixedText].length > 135) throw new Error('REPLY_FIXED_TEXT는 135자 이하여야 합니다.');
+  const draftBatch = replyMode === 'mechanical' ? async (prompts) => prompts.map(prompt => mechanicalReply(prompt, fixedText)) : agentDraft;
+  const tavilyKey = agentDraft && searchMode === 'tavily'
+    ? env.TAVILY_API_KEY?.trim() || (env.TAVILY_API_KEY_FILE ? readFileSync(env.TAVILY_API_KEY_FILE, 'utf8').trim() : '')
+    : '';
+  const search = agentDraft && searchMode === 'openai' && openai.key
+    ? (prompt) => researchReply(prompt, { ...openai, fetcher })
+    : tavilyKey ? (prompt) => tavilyResearchReply(prompt, { key: tavilyKey, fetcher }) : null;
   const testComment = env.IG_AUTO_PUBLISH_TEST_COMMENT_ID?.trim();
   if (testComment && !externalId(testComment)) throw new Error('IG_AUTO_PUBLISH_TEST_COMMENT_ID에는 댓글 ID를 입력해 주세요.');
   const instagramAuto = Boolean(env.IG_AUTO_PUBLISH === 'true' && publish.instagram && schedule.minutes && draftBatch && ig.ready && !testComment);
@@ -97,9 +119,9 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
     return prompt;
   }
 
-  async function draftForOperator(prompt, search) {
+  async function draftForOperator(prompt, useSearch) {
     if (!draftBatch) return exampleReply(prompt);
-    const research = search && model.key ? await researchReply(prompt, { ...model, fetcher }) : null;
+    const research = useSearch && search ? await search(prompt) : null;
     const [draft] = await draftBatch([prompt], research?.text);
     return research ? { ...draft, sources: research.sources } : draft;
   }
@@ -245,7 +267,8 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
         return send(200, { x: { configured: x.configured, account: x.status() }, instagram: ig.ready, publish,
           instagramAuto: { enabled: instagramAuto, testConfigured: Boolean(testComment) },
           xChat: { configured: xChat.configured, pinConfigured: xChat.pinConfigured, sendEnabled: sendChat },
-          model: draftBatch ? 'claude-agent-sdk' : null, search: Boolean(model.key), collection: collection.status(),
+          model: agentDraft ? 'claude-agent-sdk' : null, replyMode, search: Boolean(search),
+          searchProvider: search ? searchMode : null, collection: collection.status(),
         });
       }
       if (pathname === '/ops/inbox' && req.method === 'GET') return send(200, { items: store.all() });
