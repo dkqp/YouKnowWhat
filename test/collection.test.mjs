@@ -34,7 +34,8 @@ test('X connection identifies a mismatched account without storing its credentia
 
 for (const allowSend of [false, true]) test(`X Chat keeps the test conversation isolated with DM sending ${allowSend ? 'on' : 'off'}`, async (t) => {
   const env = { DB_PATH: ':memory:', PUBLIC_ORIGIN: 'https://bot.example.test', CONTACT_EMAIL: 'operator@example.test',
-    OPERATOR_PASSWORD: 'mock-password-long', X_ALLOW_PUBLISH: String(!allowSend), X_CHAT_ALLOW_SEND: String(allowSend), X_BOT_USER_ID: '600',
+    OPERATOR_PASSWORD: 'mock-password-long', X_ALLOW_PUBLISH: String(!allowSend), X_CHAT_ALLOW_SEND: String(allowSend),
+    X_BOT_USER_ID: allowSend ? '800' : '600', X_CHAT_BOT_USER_ID: allowSend ? '600' : undefined,
     X_CHAT_BOT_TOKEN: 'xcbot_fixture', X_CHAT_BOT_PIN: 'fixture-pin', X_CHAT_TEST_USER_ID: '700' };
   const outbound = { message_id: 'reply-uuid', encoded_message_create_event: 'encrypted-reply', encoded_message_event_signature: 'signature' };
   let sends = 0;

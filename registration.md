@@ -46,7 +46,7 @@ Facebook 페이지 없이 **Instagram API with Unified Login**으로 연결할 �
 
 ## X Chat 멤버 테스트
 
-`.env`에 앱에서 발급한 `X_CHAT_BOT_TOKEN`, 해당 봇의 기존 암호화 백업용 `X_CHAT_BOT_PIN`, 참여자 한 명의 숫자 ID `X_CHAT_TEST_USER_ID`를 설정한다. 봇 ID는 `X_BOT_USER_ID`를 사용한다. PIN과 토큰은 로컬 설정에 보관한다. 이미 등록된 봇 키는 Chat XDK의 기존 키 복구 기능으로 연다. [X Chat 봇](https://docs.x.com/xchat/bots) · [Chat XDK](https://docs.x.com/xchat/chat-xdk/overview)
+`.env`에 X Chat 봇의 숫자 ID `X_CHAT_BOT_USER_ID`, 앱에서 발급한 `X_CHAT_BOT_TOKEN`, 해당 봇의 기존 암호화 백업용 `X_CHAT_BOT_PIN`, 참여자 한 명의 숫자 ID `X_CHAT_TEST_USER_ID`를 설정한다. 공개 답글용 일반 계정의 숫자 ID는 `X_BOT_USER_ID`에 둔다. PIN과 토큰은 로컬 설정에 보관한다. 이미 등록된 봇 키는 Chat XDK의 기존 키 복구 기능으로 연다. [X Chat 봇](https://docs.x.com/xchat/bots) · [Chat XDK](https://docs.x.com/xchat/chat-xdk/overview)
 
 지정한 참여자가 봇에게 1:1 DM으로 `YouKnowWhat 테스트: 코알라가 왜 술을 잘 마실까?`를 보낸다. `/operator`에서 **X 테스트 DM 가져오기**를 누르면 해당 참여자가 보낸 테스트 문구만 검토함에 들어온다. `OPENAI_API_KEY`가 설정된 경우 한 건의 초안도 만든다. 발송까지 시험하려면 `X_CHAT_ALLOW_SEND=true`로 실행한다. 운영 화면의 **DM 답장 보내기**를 누르면 봇이 원본 메시지에 암호화된 답장을 보낸다. 이 설정은 X 공개 답글 및 Instagram 게시 설정과 별개다. [X Chat 메시지 발송](https://docs.x.com/x-api/chat/send-chat-message)
 

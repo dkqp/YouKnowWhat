@@ -363,7 +363,8 @@ async function refresh() {
   renderPublishing();
   get('#ig-status').textContent = settings.instagram ? '수신 설정 완료' : '연결 전';
   setBadge('#ig-auto-status', `자동 게시 ${settings.instagramAuto.enabled ? '켜짐' : '꺼짐'}`, settings.instagramAuto.enabled ? 'green' : 'neutral');
-  get('#x-status').textContent = settings.x.account ? `@${settings.x.account} 연결됨` : '연결 전';
+  get('#x-status').textContent = settings.x.account ? `@${settings.x.account} 연결됨` :
+    settings.x.accountIdConfigured ? '연결 전' : '공개 답글용 일반 계정 설정 필요';
   connect.disabled = !settings.x.configured;
   poll.disabled = !settings.x.account;
   get('#chat-account').hidden = !settings.xChat.configured;
