@@ -29,7 +29,7 @@ export function openStore(path, encryptionKey) {
     ORDER BY status = 'ready' DESC,
       CASE WHEN status = 'ready' THEN received END ASC,
       received DESC, rowid DESC LIMIT 80`);
-  const pending = db.prepare("SELECT * FROM inbox WHERE status = 'new' AND draft_retry_at <= ? ORDER BY received, rowid LIMIT ?");
+  const pending = db.prepare("SELECT * FROM inbox WHERE status = 'new' AND draft_retry_at <= ? AND (? IS NULL OR (platform = 'instagram') = ?) ORDER BY received, rowid LIMIT ?");
   const select = db.prepare("SELECT * FROM inbox WHERE id = ? AND status != 'deleted'");
   const insert = db.prepare('INSERT OR IGNORE INTO inbox (id,platform,account,target,comment,prompt,received) VALUES (?,?,?,?,?,?,?)');
   const prune = db.prepare("DELETE FROM inbox WHERE status != 'sending' AND received < ?");
@@ -53,7 +53,11 @@ export function openStore(path, encryptionKey) {
   }
 
   return {
-    ingest, all: () => all.all(), get: (id) => select.get(id), pending: (now, limit) => pending.all(now, limit),
+    ingest, all: () => all.all(), get: (id) => select.get(id),
+    pending: (now, limit, instagramOnly = null) => {
+      const channel = instagramOnly === null ? null : Number(instagramOnly);
+      return pending.all(now, channel, channel, limit);
+    },
     cleanup: () => prune.run(Date.now() - retention),
     rememberPrompt(id, prompt) {
       db.prepare("UPDATE inbox SET prompt=? WHERE id=? AND status='new'").run(prompt, id);
@@ -101,6 +105,13 @@ export function openStore(path, encryptionKey) {
     },
     savePublishing(platform, enabled) {
       setValue.run(`publish:${platform}`, String(enabled));
+    },
+    loadInstagramAutomation() {
+      const saved = getValue.get('instagram-automation')?.value;
+      return saved ? JSON.parse(saved) : null;
+    },
+    saveInstagramAutomation(settings) {
+      setValue.run('instagram-automation', JSON.stringify(settings));
     },
     canSaveToken: Boolean(key),
     getToken() {

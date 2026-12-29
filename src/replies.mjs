@@ -35,6 +35,21 @@ export function exampleReply(input) {
   return null;
 }
 
+export function instagramReplyWithSources(text, savedSources) {
+  const links = new Set();
+  for (const source of savedSources ? JSON.parse(savedSources) : []) {
+    if (typeof source?.url !== 'string' || !URL.canParse(source.url)) continue;
+    const url = new URL(source.url);
+    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) continue;
+    for (const key of [...url.searchParams.keys()]) {
+      if (key.startsWith('utm_')) url.searchParams.delete(key);
+    }
+    if ([...`${text}\n\n${[...links, url.href].join('\n')}`].length <= 400) links.add(url.href);
+    if (links.size === 2) break;
+  }
+  return links.size ? `${text}\n\n${[...links].join('\n')}` : text;
+}
+
 export function mechanicalReply(input, fixedText) {
   if (fixedText) return { text: fixedText, sources: [], origin: 'mechanical' };
   const example = exampleReply(input);
