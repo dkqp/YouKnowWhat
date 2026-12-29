@@ -383,7 +383,7 @@ for (const [platform, name] of Object.entries(publishNames)) {
 }
 
 async function refresh() {
-  const previous = replyConfig;
+  const previous = settings;
   [settings, replyConfig] = await Promise.all([api('/ops/status'), api('/ops/reply-settings')]);
   if (!settingsDirty) fillSettings();
   const modelProvider = settings.replyMode === 'openrouter' ? 'OpenRouter' : 'OpenAI API';
@@ -405,8 +405,8 @@ async function refresh() {
   get('#make-preview').disabled = false;
   const search = get('#search');
   search.disabled = !settings.search;
-  if (!settings.search || previous?.searchByDefault !== replyConfig.searchByDefault || previous?.searchProvider !== replyConfig.searchProvider) {
-    search.checked = settings.search && replyConfig.searchByDefault;
+  if (!settings.search || previous?.instagramAutomation.search !== settings.instagramAutomation.search || previous?.searchProvider !== settings.searchProvider) {
+    search.checked = settings.search && settings.instagramAutomation.search;
   }
   const { minutes, running, last } = settings.collection;
   runCollection.disabled = !minutes || running;

@@ -103,8 +103,9 @@ test('OpenRouter previews can use Tavily notes and sources without OpenAI creden
       { title: source.title, url: source.url, content: source.excerpt },
       { title: 'Unsafe link', url: 'javascript:alert(0)', content: 'This entry is discarded.' },
     ] });
-  }, { draftBatch: async (prompts, notes) => {
+  }, { draftBatch: async (prompts, notes, { assessResearch = false } = {}) => {
     assert.deepEqual(prompts, [query]);
+    if (assessResearch) return [{ text: 'Too many arms to twist.', sources: [], needsResearch: true }];
     if (notes) assert.deepEqual(JSON.parse(notes), [source]);
     return [{ text: notes ? 'Three hearts have to agree.' : 'Too many arms to twist.', sources: [] }];
   } });
@@ -148,15 +149,24 @@ test('operator settings apply immediately, survive a restart, and reset to envir
   assert.equal((await restarted('/ops/status')).searchProvider, 'openai');
 });
 
-test('operator search defaults can be overridden for an individual preview', async (t) => {
+test('preview applies the Instagram search rules even when the operator permits search', async (t) => {
+  const improbable = '코알라가 왜 술을 잘 마실까?';
+  const ordinary = '코알라와 나무늘보가 느려진 이유를 연구로 설명해 줘.';
   let searches = 0;
-  const request = await startApp(t, { TAVILY_API_KEY: 'fixture' }, async (address) => {
+  const request = await startApp(t, { TAVILY_API_KEY: 'fixture', IG_ACCOUNT_ID: '300', IG_HANDLE: 'test',
+    IG_ACCESS_TOKEN: 'test-token', META_APP_SECRET: 'test-secret', META_VERIFY_TOKEN: 'test-verify' }, async (address, options) => {
     assert.equal(address, 'https://api.tavily.com/search');
+    assert.equal(JSON.parse(options.body).query, improbable);
     searches++;
     return Response.json({ results: [{ url: 'https://example.test/', content: 'A useful fact.' }] });
-  }, { draftBatch: async () => [{ text: '답글 예시', sources: [] }] });
+  }, { draftBatch: async ([prompt], notes, { assessResearch = false } = {}) => [{
+    text: '답글 예시', sources: [], ...(assessResearch ? { needsResearch: prompt === improbable } : {}),
+  }] });
   await request('/ops/reply-settings', { webSearch: 'tavily', searchByDefault: true });
-  assert.equal((await request('/ops/preview', { text: '엉뚱한 질문' })).draft.sources.length, 1);
-  assert.equal((await request('/ops/preview', { text: '엉뚱한 질문', search: false })).draft.sources.length, 0);
+  assert.equal((await request('/ops/preview', { text: improbable })).draft.sources.length, 0);
+  await request('/ops/instagram-automation', { mode: 'draft', minutes: 60, search: true, includeSources: true });
+  assert.deepEqual((await request('/ops/preview', { text: ordinary, search: true })).draft, { text: '답글 예시', sources: [] });
+  assert.equal((await request('/ops/preview', { text: improbable })).draft.sources.length, 1);
+  assert.equal((await request('/ops/preview', { text: improbable, search: false })).draft.sources.length, 0);
   assert.equal(searches, 1);
 });
