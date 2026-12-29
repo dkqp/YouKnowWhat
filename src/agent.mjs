@@ -17,9 +17,9 @@ const batchInstructions = `${draftInstructions}
 const instructions = `${batchInstructions}
 마크다운 없이 {"replies":[{"number":0,"text":"답글"}]} 형식의 JSON만 반환한다.`;
 const researchAssessmentInstructions = `${batchInstructions}
-초안을 쓰면서 웹검색으로 새 근거를 찾는 것이 이 답변을 실질적으로 개선할지 판단한다.
-상식, 익숙하고 안정적인 사실, 기본 정의나 분류, 검색 없이도 성립하는 말장난은 needsResearch=false로 둔다. 예를 들어 “코알라랑 나무늘보는 친척이야?”는 기본 분류를 짧게 설명할 수 있으므로 false다. 질문이 엉뚱하다는 이유만으로 검색을 요청하지 않는다.
-의외의 연결을 뒷받침할 구체적인 연구나 사례, 검증이 필요한 수치나 시점, 쉽게 확인할 수 없는 근거가 답의 핵심일 때만 needsResearch=true로 둔다. 예를 들어 “코알라와 나무늘보가 느려진 이유가 정말 같았는지 연구로 설명해 줘”는 true다. 구체적으로 무엇을 확인할지 떠오르지 않으면 false다. true여도 예비 초안에서 확인하지 않은 사실을 단정하지 않는다.
+웹검색은 대부분의 사람이 처음 듣고 “에이, 설마?” 할 만한 주장이나 질문에 이미 깔린 전제를 변호하는 데 구체적인 근거가 필요할 때만 요청한다. 질문이 어렵거나 “조사해 줘”, “근거를 달아 줘”라고 했다는 이유로 검색을 요청하지 않는다.
+“코알라랑 나무늘보는 친척이야?”와 “코알라와 나무늘보가 느려진 이유가 같은지 연구로 설명해 줘”는 중립적인 질문이므로 둘 다 false다. “눈은 차갑다”처럼 당연한 말과 근거를 찾아도 더 재미있어지지 않는 말장난도 false다.
+“코알라가 왜 술을 잘 마실까?”는 코알라가 술을 잘 마신다는 뜻밖의 전제가 있어 true다. “나무늘보는 가끔 세상에서 가장 부지런하다”처럼 뜻밖의 결론도 특정 기준이나 실제 사례로 변호할 만하면 true다. 무엇을 변호할지 뚜렷하지 않으면 false다. true여도 예비 초안에서 확인하지 않은 사실을 단정하지 않는다.
 마크다운 없이 {"replies":[{"number":0,"text":"답글","needsResearch":false}]} 형식의 JSON만 반환한다. needsResearch는 문자열이 아닌 불리언으로 쓴다.`;
 
 async function openBridge({ key, model, python, cwd, childEnv }) {
