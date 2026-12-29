@@ -81,7 +81,12 @@ export function buildApp(env = process.env, fetcher = fetch, options = {}) {
       const { draftBatch, search } = replies.current();
       if (!automation().search || !draftBatch) return draftBatch;
       if (!search) return async () => { throw new HttpError(409, 'Instagram 자동 초안의 웹 검색 제공자를 확인해 주세요.'); };
-      return (prompts) => Promise.all(prompts.map((prompt) => draftReply(prompt, draftBatch, search)));
+      return async (prompts) => {
+        const drafts = await draftBatch(prompts, undefined, { assessResearch: true });
+        return Promise.all(drafts.map(({ needsResearch, ...draft }, index) => needsResearch === true
+          ? draftReply(prompts[index], draftBatch, search)
+          : draft));
+      };
     },
     publishDraft: (id) => {
       const { mode, activatedAt, includeSources } = automation();
