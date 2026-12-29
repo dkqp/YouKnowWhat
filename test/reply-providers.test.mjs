@@ -219,3 +219,51 @@ test('search quota can degrade to a draft without research or sources', async (t
   assert.deepEqual(draft, { text: '초안 연구가 필요한 질문', sources: [] });
   assert.equal(searches, 1);
 });
+
+test('the two app limits fall back immediately and can be increased without waiting on the provider cooldown', async (t) => {
+  const calls = [];
+  const provider = name => async () => { calls.push(name); return [{ text: name, sources: [] }]; };
+  const request = await startApp(t, { REPLY_QUOTA_FALLBACK: 'true', REPLY_FIXED_TEXT: '고정 답글' },
+    async () => assert.fail('budget-only test contacted a provider'),
+    { draftBatch: { openai: provider('openai'), openrouter: provider('openrouter') } });
+  const route = '/ops/reply-settings';
+  const preview = () => request('/ops/preview', { text: 'fixture', search: false });
+  const defaults = await request(route);
+  assert.equal(defaults.openaiMonthlyUsd, 10);
+  assert.equal(defaults.openrouterMonthlyUsd, 10);
+  await request(route, { openaiMonthlyUsd: 1.001 }, undefined, 400);
+  await request(route, { openrouterMonthlyUsd: -1 }, undefined, 400);
+
+  await request(route, { openaiMonthlyUsd: 0 });
+  assert.equal((await preview()).draft.text, 'openrouter');
+  await request(route, { openrouterMonthlyUsd: 0 });
+  assert.deepEqual((await preview()).draft, { text: '고정 답글', sources: [], origin: 'mechanical' });
+  assert.equal((await request(route)).lastFallback.cause, 'app-budget');
+  await request(route, { openaiMonthlyUsd: 10 });
+  assert.equal((await preview()).draft.text, 'openai');
+  assert.deepEqual(calls, ['openrouter', 'openai']);
+});
+
+test('OpenAI searches share the app budget and settle the fee and token usage', async (t) => {
+  let searches = 0;
+  const request = await startApp(t, { OPENAI_API_KEY: 'fixture', OPENAI_MODEL: 'gpt-6.1-terra',
+    REPLY_QUOTA_FALLBACK: 'true' }, async (address) => {
+    assert.equal(address, 'https://api.openai.com/v1/responses');
+    searches++;
+    return Response.json({
+      output: [{ type: 'web_search_call' }, { type: 'message', content: [{ type: 'output_text', text: 'Verifiable notes',
+        annotations: [{ type: 'url_citation', url: 'https://example.test/reference' }] }] }],
+      usage: { input_tokens: 1100, input_tokens_details: { cached_tokens: 100 }, output_tokens: 200 },
+    });
+  }, { draftBatch: async (_prompts, research, { assessResearch } = {}) => [
+    { text: research ? 'Researched.' : 'Plain.', sources: [], ...(assessResearch && { needsResearch: true }) },
+  ] });
+  const preview = () => request('/ops/preview', { text: 'Can koalas hold their liquor?', search: true });
+  const route = '/ops/reply-settings';
+  assert.equal((await preview()).draft.sources.length, 1);
+  assert.equal((await request(route)).monthlySpend.providers.openai.usedUsd, 0.012005);
+  await request(route, { openaiMonthlyUsd: 0.03 });
+  assert.equal((await preview()).draft.sources.length, 0);
+  assert.equal(searches, 1);
+  assert.equal((await request(route)).lastFallback.cause, 'app-budget');
+});

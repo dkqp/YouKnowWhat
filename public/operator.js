@@ -34,7 +34,12 @@ function showView() {
   }
 }
 showView();
-window.addEventListener('hashchange', showView);
+window.addEventListener('hashchange', () => {
+  showView();
+  if (window.location.hash === '#settings') {
+    void api('/ops/reply-settings').then(renderSpend).catch(error => { message.textContent = error.message; });
+  }
+});
 for (const [index, tab] of connectionTabs.entries()) {
   tab.addEventListener('click', () => { window.location.hash = `accounts/${tab.dataset.connection}`; });
   tab.addEventListener('keydown', (event) => {
@@ -421,6 +426,7 @@ async function refresh() {
   const previous = settings;
   [settings, replyConfig] = await Promise.all([api('/ops/status'), api('/ops/reply-settings')]);
   if (!settingsDirty) fillSettings();
+  renderSpend(replyConfig);
   const modelProvider = settings.replyMode === 'openrouter' ? 'OpenRouter' : 'OpenAI API';
   const replyStatus = settings.replyMode === 'mechanical' ? '고정 답변' : settings.model
     ? `${modelProvider} · ${settings.replyMode === 'openrouter' ? replyConfig.openrouterModel : replyConfig.openaiModel}`
@@ -481,6 +487,8 @@ const webSearch = get('#web-search');
 const defaultSearch = get('#search-default');
 const quotaFallback = get('#quota-fallback');
 const reset = get('#reset-settings');
+const budgetFields = get('#budget-fields');
+const spendUsd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 4 });
 
 const automationForm = get('#ig-automation-form');
 const automationMode = get('#ig-automation-mode');
@@ -616,8 +624,22 @@ function updateSettingsFields() {
     missingSearch ? '선택한 검색 제공자의 키가 필요합니다.' : '';
 }
 
+function renderSpend(config) {
+  const { period, providers } = config.monthlySpend;
+  const badge = get('#budget-period');
+  badge.textContent = period;
+  badge.hidden = false;
+  for (const [provider, { usedUsd, remainingUsd, reached }] of Object.entries(providers)) {
+    const limit = config[`${provider}MonthlyUsd`];
+    get(`#budget-${provider}-meter`).value = limit ? Math.min(1, usedUsd / limit) : 0;
+    get(`#budget-${provider}-usage`).textContent = `${spendUsd.format(usedUsd)} 사용 · ${spendUsd.format(remainingUsd)} 남음`;
+    get(`#budget-${provider}-state`).hidden = !reached;
+    setBadge(`#budget-${provider}-state`, limit ? '한도 도달' : '호출 중지', 'orange');
+  }
+}
+
 function fillSettings() {
-  for (const field of ['replyMode', 'openaiModel', 'openrouterModel', 'fixedText', 'webSearch']) {
+  for (const field of ['replyMode', 'openaiModel', 'openrouterModel', 'fixedText', 'webSearch', 'openaiMonthlyUsd', 'openrouterMonthlyUsd']) {
     replyForm.elements[field].value = replyConfig[field];
   }
   defaultSearch.checked = replyConfig.searchByDefault;
@@ -625,8 +647,9 @@ function fillSettings() {
   const fallback = replyConfig.lastFallback;
   const names = { openai: 'OpenAI', openrouter: 'OpenRouter', tavily: 'Tavily', mechanical: '고정 문구', 'no-search': '검색 없이 초안' };
   get('#quota-fallback-status').textContent = fallback
-    ? `${receivedDate.format(fallback.at)} · ${names[fallback.from]}에서 ${names[fallback.to]}로 전환` : '';
+    ? `${receivedDate.format(fallback.at)} · ${names[fallback.from]} ${fallback.cause === 'app-budget' ? '앱 월 한도' : 'API 사용 한도'} · ${names[fallback.to]}로 전환` : '';
   get('#settings-fields').disabled = false;
+  budgetFields.disabled = false;
   reset.disabled = !replyConfig.saved;
   get('#settings-origin').hidden = false;
   setBadge('#settings-origin', replyConfig.saved ? '저장된 설정' : '서버 기본값', replyConfig.saved ? 'green' : 'neutral');
@@ -647,6 +670,8 @@ replyForm.addEventListener('submit', (event) => {
   const values = Object.fromEntries(new FormData(replyForm));
   values.searchByDefault = defaultSearch.checked;
   values.quotaFallback = quotaFallback.checked;
+  values.openaiMonthlyUsd = replyForm.elements.openaiMonthlyUsd.valueAsNumber;
+  values.openrouterMonthlyUsd = replyForm.elements.openrouterMonthlyUsd.valueAsNumber;
   void applySettings(values);
 });
 reset.addEventListener('click', () => void applySettings({ reset: true }));
@@ -654,6 +679,7 @@ reset.addEventListener('click', () => void applySettings({ reset: true }));
 async function applySettings(values) {
   const fields = get('#settings-fields');
   fields.disabled = true;
+  budgetFields.disabled = true;
   message.textContent = '설정 저장 중…';
   try {
     await api('/ops/reply-settings', values);
@@ -664,6 +690,7 @@ async function applySettings(values) {
     message.textContent = error.message;
   } finally {
     fields.disabled = false;
+    budgetFields.disabled = false;
   }
 }
 
