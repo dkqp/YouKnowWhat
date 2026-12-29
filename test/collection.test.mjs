@@ -102,12 +102,87 @@ for (const allowSend of [false, true]) test(`X Chat keeps the test conversation 
   assert.equal(items[0].status, 'ready');
   assert.equal(sends, 0);
   const send = () => fetch(`${base}/ops/inbox/${items[0].id}/publish`, { method: 'POST', headers, body: JSON.stringify({ text: '검토한 DM 답장' }) });
+  const configure = (sendEnabled) => fetch(`${base}/ops/x-chat-automation`, { method: 'POST', headers,
+    body: JSON.stringify({ mode: 'manual', minutes: 15, sendEnabled }) });
+  assert.equal((await configure(false)).status, 200);
+  assert.equal((await send()).status, 409);
+  assert.equal((await configure(true)).status, allowSend ? 200 : 409);
   const responses = await Promise.all([send(), send()]);
   assert.deepEqual(responses.map(({ status }) => status).sort(), allowSend ? [200, 409] : [409, 409]);
   assert.equal(sends, allowSend ? 1 : 0);
   const after = await fetch(`${base}/ops/inbox`, { headers }).then((res) => res.json());
   assert.equal(after.items[0].status, allowSend ? 'sent' : 'ready');
   assert.equal(after.items[0].posted, allowSend ? '712' : null);
+});
+
+test('X and X DM keep independent schedules and settings after a restart', async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), 'ykw-connections-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: 100 });
+  const env = { DB_PATH: join(folder, 'operator.sqlite'), REPLY_MODE: 'mechanical', X_CLIENT_ID: 'fixture', X_CLIENT_SECRET: 'fixture',
+    PUBLIC_ORIGIN: 'https://bot.example.test', CONTACT_EMAIL: 'operator@example.test', OPERATOR_PASSWORD: 'mock-password-long',
+    TOKEN_ENCRYPTION_KEY: randomBytes(32).toString('base64url'), X_BOT_USER_ID: '800',
+    X_CHAT_BOT_USER_ID: '600', X_CHAT_BOT_TOKEN: 'xcbot_fixture', X_CHAT_BOT_PIN: 'fixture', X_CHAT_TEST_USER_ID: '700',
+    X_CHAT_ALLOW_OPERATOR_SEND: 'true' };
+  const store = openStore(env.DB_PATH, env.TOKEN_ENCRYPTION_KEY);
+  store.saveToken({ userId: '800', handle: 'fixture', access: 'fixture-x-access', expires: 86400000 });
+  store.saveCursor('800', { initialized: true, since: '811' });
+  let mentions = 0;
+  let directMessages = 0;
+  const start = async () => {
+    const { server } = buildApp(env, async (address, { headers, method }) => {
+      assert.notEqual(method, 'POST');
+      const url = new URL(address);
+      if (url.pathname === '/2/users/800/mentions') {
+        assert.equal(headers.Authorization, 'Bearer fixture-x-access');
+        mentions++;
+        return Response.json({ data: [{ id: '812', text: '@fixture 눈은 차갑다', author_id: '801' }],
+          includes: { users: [{ id: '801', protected: false }] }, meta: { newest_id: '812' } });
+      }
+      assert.equal(headers.Authorization, 'Bearer xcbot_fixture');
+      if (url.pathname === '/2/users/me') return Response.json({ data: { id: '600' } });
+      if (url.pathname === '/2/users/600/public_keys') return Response.json({ data: [{ public_key_version: '20', juicebox_config: {} }] });
+      assert.equal(url.pathname, '/2/chat/conversations/700/events');
+      directMessages++;
+      return Response.json({ data: [] });
+    }, { connectChat: async () => ({ unlock: async () => {}, setIdentity() {} }) });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    return { close: () => new Promise(resolve => server.close(resolve)), request: async (path, data) => {
+      const headers = { Authorization: `Basic ${Buffer.from(`operator:${env.OPERATOR_PASSWORD}`).toString('base64')}`, 'Content-Type': 'application/json' };
+      const response = await fetch(`http://127.0.0.1:${server.address().port}${path}`, {
+        headers, ...(data ? { method: 'POST', body: JSON.stringify(data) } : {}),
+      });
+      assert.ok(response.ok, `${path}: ${response.status}`);
+      return response.json();
+    } };
+  };
+  let app = await start();
+  t.after(() => app.close());
+  const x = { mode: 'draft', minutes: 1, search: false };
+  const chat = { mode: 'draft', minutes: 2, sendEnabled: false };
+  assert.deepEqual(await app.request('/ops/x-automation', x), x);
+  assert.deepEqual(await app.request('/ops/x-chat-automation', chat), chat);
+  assert.deepEqual([mentions, directMessages], [0, 0]);
+  await app.close();
+  app = await start();
+  const waitForStatus = async (predicate) => {
+    for (let i = 0; i < 30; i++) {
+      const status = await app.request('/ops/status');
+      if (predicate(status)) return status;
+    }
+    assert.fail('Connection run did not complete');
+  };
+  t.mock.timers.tick(60000);
+  await waitForStatus(s => s.xAutomation.collection.last?.drafts === 1);
+  assert.deepEqual([mentions, directMessages], [1, 0]);
+  t.mock.timers.tick(60000);
+  const status = await waitForStatus(s => Boolean(s.xChat.automation.last));
+  assert.deepEqual([mentions, directMessages], [2, 1]);
+  assert.equal(status.xChat.sendEnabled, false);
+  assert.equal(status.instagramAutomation.mode, 'manual');
+  assert.equal(status.publish.x, false);
+  assert.equal((await app.request('/ops/inbox')).items[0].status, 'ready');
 });
 
 test('Agent SDK receives isolated credentials and verifies reply numbers', async () => {
