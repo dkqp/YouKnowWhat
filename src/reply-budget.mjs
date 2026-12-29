@@ -55,20 +55,34 @@ export class ReplyBudgetError extends ServiceLimitError {
   }
 }
 
-export function createReplyBudget(store, limitFor, clock = Date.now) {
-  function reserve(provider, estimate) {
-    const { period, resetsAt } = billingMonth(clock());
+export function createReplyBudget(store, limitFor, clock = Date.now, usage) {
+  function reserve(provider, estimate, detail = {}) {
+    const started = clock();
+    const { period, resetsAt } = billingMonth(started);
     const limit = Math.round(limitFor(provider) * micros);
-    if (estimate > limit || !store.reserveReplySpend(period, provider, estimate, limit)) {
-      throw new ReplyBudgetError(provider, resetsAt);
-    }
-    return (actual) => {
-      if (Number.isSafeInteger(actual) && actual >= 0) store.adjustReplySpend(period, provider, actual - estimate);
+    const begin = () => {
+      if (estimate > limit || !store.reserveReplySpend(period, provider, estimate, limit)) {
+        throw new ReplyBudgetError(provider, resetsAt);
+      }
+      return usage?.begin(provider, detail.operation || 'draft', detail.model, estimate, detail.source, started);
+    };
+    const record = usage ? store.withUsageTransaction(begin) : begin();
+    let settled = false;
+    return (actual, tokens) => {
+      if (settled) return;
+      const finish = () => {
+        if (Number.isSafeInteger(actual) && actual >= 0) store.adjustReplySpend(period, provider, actual - estimate);
+        record?.(actual, tokens);
+      };
+      if (record) store.withUsageTransaction(finish);
+      else finish();
+      settled = true;
     };
   }
 
   return {
     reserve,
+    context: () => usage?.current(),
     check(provider) {
       const { period, resetsAt } = billingMonth(clock());
       if (store.replySpend(period, provider) >= Math.round(limitFor(provider) * micros)) throw new ReplyBudgetError(provider, resetsAt);

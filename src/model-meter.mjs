@@ -32,7 +32,7 @@ async function* observeMessages(stream, record) {
   if (complete) record(usage);
 }
 
-export async function startModelMeter({ upstream, provider, budget, model, signal, fetcher = fetch }) {
+export async function startModelMeter({ upstream, provider, budget, model, source, signal, fetcher = fetch }) {
   const token = randomBytes(32).toString('base64url');
   const server = createServer(handle);
   let limitError;
@@ -49,7 +49,7 @@ export async function startModelMeter({ upstream, provider, budget, model, signa
       const body = JSON.parse(raw);
       body.max_tokens = Math.min(body.max_tokens, draftOutputLimit);
       if (!Number.isSafeInteger(body.max_tokens) || body.max_tokens < 1) throw new HttpError(400, 'Invalid token limit');
-      const settle = budget.reserve(provider, estimatedReplyMicros(provider, model, raw.length, body.max_tokens));
+      const settle = budget.reserve(provider, estimatedReplyMicros(provider, model, raw.length, body.max_tokens), { model, source });
 
       const headers = { Authorization: `Bearer ${upstream.token}`, 'Content-Type': 'application/json', 'anthropic-version': '2023-06-01' };
       for (const name of ['anthropic-beta', 'x-anthropic-beta']) {
@@ -58,7 +58,7 @@ export async function startModelMeter({ upstream, provider, budget, model, signa
       const result = await fetcher(`${upstream.url}/v1/messages${requestUrl.search}`, {
         method: 'POST', body: JSON.stringify(body), redirect: 'error', signal, headers,
       });
-      const record = usage => settle(provider === 'openrouter' ? routerReplyMicros(usage) : openAIReplyMicros(model, usage));
+      const record = usage => settle(provider === 'openrouter' ? routerReplyMicros(usage) : openAIReplyMicros(model, usage), usage);
       const contentType = result.headers.get('content-type') ?? 'application/json';
       if (!result.ok) {
         if ([400, 401, 402, 403, 404, 413, 422, 429].includes(result.status)) settle(0);

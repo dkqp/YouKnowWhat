@@ -12,7 +12,7 @@ let automationDirty = false;
 let inboxItems = [];
 let savingPublishing = false;
 
-const views = { inbox: '검토함', preview: '미리보기', settings: '답글 설정', accounts: '계정 및 수집' };
+const views = { inbox: '검토함', preview: '미리보기', settings: '답글 설정', accounts: '계정 및 수집', usage: 'API 사용량', security: '관리자 계정' };
 const connectionTabs = [...document.querySelectorAll('[data-connection]')];
 let activeConnection = 'instagram';
 function showView() {
@@ -36,6 +36,12 @@ function showView() {
 showView();
 window.addEventListener('hashchange', () => {
   showView();
+  if (window.location.hash === '#usage') {
+    void loadUsage().catch(error => { message.textContent = error.message; });
+  }
+  if (window.location.hash === '#security') {
+    void loadAdmin().catch(error => { message.textContent = error.message; });
+  }
   if (window.location.hash === '#settings') {
     void api('/ops/reply-settings').then(renderSpend).catch(error => { message.textContent = error.message; });
   }
@@ -58,6 +64,7 @@ async function api(path, body) {
   };
   const response = await fetch(path, options);
   const result = await response.json();
+  if (response.status === 401 && path.startsWith('/ops/') && body === undefined) window.location.assign('/admin/login');
   if (!response.ok) throw new Error(result.error || '요청을 처리하지 못했습니다.');
   return result;
 }
@@ -333,7 +340,7 @@ postSelected.addEventListener('click', async () => {
 const connect = get('#connect-x');
 connect.addEventListener('click', () => act(connect, async () => {
   const result = await api('/ops/x/connect', {});
-  window.location.assign(result.url);
+  window.location.assign(result.operatorUrl ?? result.url);
 }));
 const poll = get('#poll-x');
 poll.addEventListener('click', () => act(poll, async () => {
@@ -469,6 +476,8 @@ async function refresh() {
     search.checked = settings.search && settings.instagramAutomation.search;
   }
   await loadInbox();
+  if (window.location.hash === '#usage') await loadUsage();
+  if (window.location.hash === '#security') await loadAdmin();
 }
 
 function setBadge(selector, label, tone) {
@@ -693,6 +702,124 @@ async function applySettings(values) {
     budgetFields.disabled = false;
   }
 }
+
+const usagePeriod = get('#usage-period');
+const usagePlatform = get('#usage-platform');
+const usageProvider = get('#usage-provider');
+const usageDetail = get('#usage-detail');
+const number = new Intl.NumberFormat('ko-KR');
+const usageUsd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 6 });
+const channelNames = { instagram: 'Instagram', x: 'X', xchat: 'X DM', preview: '미리보기', unassigned: '연결 미분류' };
+const providerNames = { openai: 'OpenAI', openrouter: 'OpenRouter', tavily: 'Tavily' };
+let usageReport;
+
+function renderUsage() {
+  if (!usageReport) return;
+  const rows = usageReport.rows.filter(row =>
+    (usagePlatform.value === 'all' || usagePlatform.value === row.platform) &&
+    (usageProvider.value === 'all' || usageProvider.value === row.provider));
+  const previous = usagePlatform.value === 'all' ? usageReport.previous.filter(row =>
+    usageProvider.value === 'all' || usageProvider.value === row.provider) : [];
+  const totals = rows.reduce((total, row) => ({
+    calls: total.calls + row.calls,
+    tokens: total.tokens + row.input + row.output,
+    usd: total.usd + row.usd,
+  }), { calls: 0, tokens: 0, usd: previous.reduce((sum, row) => sum + row.usd, 0) });
+  get('#usage-calls').textContent = number.format(totals.calls);
+  get('#usage-tokens').textContent = number.format(totals.tokens);
+  get('#usage-cost').textContent = usageUsd.format(totals.usd);
+  const tbody = get('#usage-rows');
+  tbody.replaceChildren();
+  const makeRow = (title, detail, apiName, operation, calls, tokens, cost) => {
+    const tr = document.createElement('tr');
+    const connection = textNode('td', title);
+    if (detail) connection.append(textNode('small', detail));
+    const service = textNode('td', apiName);
+    if (operation) service.append(textNode('small', operation));
+    tr.append(connection, service, textNode('td', calls), textNode('td', tokens), textNode('td', cost));
+    tbody.append(tr);
+  };
+  for (const row of rows) {
+    makeRow(channelNames[row.platform] ?? row.platform, row.accountLabel, providerNames[row.provider] ?? row.provider,
+      [row.operation === 'search' ? '웹검색' : '답글 생성', row.model].filter(Boolean).join(' · '),
+      number.format(row.calls), row.provider === 'tavily' ? '–' : `${number.format(row.input)} / ${number.format(row.output)}`,
+      row.provider === 'tavily' ? '–' : `${row.estimatedUsd ? '≈ ' : ''}${usageUsd.format(row.usd)}`);
+  }
+  for (const row of previous) makeRow('상세 집계 이전', '', providerNames[row.provider], '', '–', '–', usageUsd.format(row.usd));
+  usageDetail.textContent = rows.length || previous.length
+    ? '토큰은 API가 보고한 사용량입니다. Tavily 비용은 집계되지 않습니다. 다른 앱에서 같은 키로 호출한 사용량은 여기에서 볼 수 없습니다.'
+    : '선택한 기간과 연결에 기록된 사용량이 없습니다.';
+}
+
+async function loadUsage() {
+  const selected = usagePeriod.value;
+  const result = await api('/ops/usage' + (selected ? '?month=' + encodeURIComponent(selected) : ''));
+  if (usagePeriod.value !== selected) return;
+  usageReport = result;
+  usagePeriod.replaceChildren(...result.periods.map(period => new Option(period, period)));
+  usagePeriod.value = result.period;
+  usagePeriod.disabled = false;
+  renderUsage();
+}
+
+usagePeriod.addEventListener('change', () => void loadUsage().catch(error => { usageDetail.textContent = error.message; }));
+usagePlatform.addEventListener('change', renderUsage);
+usageProvider.addEventListener('change', renderUsage);
+
+const passwordForm = get('#admin-password');
+const adminFields = get('#admin-fields');
+const bootstrapButton = get('#admin-bootstrap-button');
+const bootstrapValue = get('#admin-bootstrap-value');
+
+async function loadAdmin() {
+  const admin = await api('/ops/admin');
+  adminFields.disabled = !admin.username;
+  get('#admin-username').textContent = admin.username || '관리자 계정 미설정';
+  get('#admin-user-field').value = admin.username ?? '';
+  get('#admin-session').hidden = !admin.username;
+  get('#admin-session-kind').textContent = admin.publicSession ? '공개 주소의 관리자 세션' : 'Tailscale 소유자 접속';
+  get('#admin-logout').hidden = !admin.publicSession;
+  get('#admin-bootstrap').hidden = !admin.initialAvailable && !bootstrapValue.value;
+  bootstrapButton.hidden = !admin.initialAvailable;
+}
+
+bootstrapButton.addEventListener('click', () => void act(bootstrapButton, async () => {
+  const { password } = await api('/ops/admin/initial', {});
+  bootstrapValue.value = password;
+  bootstrapButton.hidden = true;
+  get('#admin-bootstrap-result').hidden = false;
+  bootstrapValue.focus();
+  bootstrapValue.select();
+}));
+
+passwordForm.addEventListener('submit', event => {
+  event.preventDefault();
+  const fields = Object.fromEntries(new FormData(passwordForm));
+  adminFields.disabled = true;
+  void (async () => {
+    try {
+      await api('/ops/admin/password', fields);
+      passwordForm.reset();
+      bootstrapValue.value = '';
+      get('#admin-bootstrap-result').hidden = true;
+      if (!get('#admin-logout').hidden) window.location.assign('/admin/login');
+      else {
+        await loadAdmin();
+        message.textContent = '관리자 로그인 정보를 변경했습니다.';
+      }
+    } catch (error) {
+      message.textContent = error.message;
+    } finally {
+      adminFields.disabled = false;
+    }
+  })();
+});
+
+const logoutButton = get('#admin-logout');
+logoutButton.addEventListener('click', () => void act(logoutButton, async () => {
+  await api('/ops/admin/logout', {});
+  window.location.assign('/admin/login');
+}));
 
 try {
   await refresh();

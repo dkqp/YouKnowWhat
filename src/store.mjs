@@ -24,6 +24,13 @@ export function openStore(path, encryptionKey) {
       period TEXT NOT NULL, provider TEXT NOT NULL, micros INTEGER NOT NULL CHECK (micros >= 0),
       PRIMARY KEY (period, provider)
     );
+    CREATE TABLE IF NOT EXISTS provider_usage (
+      day TEXT NOT NULL, platform TEXT NOT NULL, account TEXT NOT NULL,
+      provider TEXT NOT NULL, operation TEXT NOT NULL, model TEXT NOT NULL,
+      calls INTEGER NOT NULL DEFAULT 0, cost INTEGER NOT NULL DEFAULT 0, estimated INTEGER NOT NULL DEFAULT 0,
+      input INTEGER NOT NULL DEFAULT 0, output INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (day, platform, account, provider, operation, model)
+    );
     UPDATE inbox SET status = 'review' WHERE status = 'sending';
   `);
   const columns = new Set(db.prepare('PRAGMA table_info(inbox)').all().map(({ name }) => name));
@@ -58,6 +65,22 @@ export function openStore(path, encryptionKey) {
     WHERE micros + excluded.micros <= ?
   `);
   const adjustReplySpend = db.prepare('UPDATE reply_spend SET micros = micros + ? WHERE period = ? AND provider = ?');
+  const recordUsage = db.prepare(`
+    INSERT INTO provider_usage (day, platform, account, provider, operation, model, calls, cost, estimated)
+    VALUES (?,?,?,?,?,?,1,?,?) ON CONFLICT (day, platform, account, provider, operation, model)
+    DO UPDATE SET calls=calls+1, cost=cost+excluded.cost, estimated=estimated+excluded.estimated
+  `);
+  const finishUsage = db.prepare(`
+    UPDATE provider_usage SET cost=cost+?, estimated=estimated+?, input=input+?, output=output+?
+    WHERE day=? AND platform=? AND account=? AND provider=? AND operation=? AND model=?
+  `);
+  const usageRows = db.prepare(`
+    SELECT platform, account, provider, operation, model,
+      sum(calls) AS calls, sum(cost) AS cost, sum(estimated) AS estimated, sum(input) AS input, sum(output) AS output
+    FROM provider_usage WHERE day >= ? || '-01' AND day <= ? || '-31'
+    GROUP BY platform, account, provider, operation, model ORDER BY cost DESC, calls DESC
+  `);
+  const usagePeriods = db.prepare("SELECT DISTINCT substr(day,1,7) AS month FROM provider_usage UNION SELECT period FROM reply_spend ORDER BY month DESC LIMIT 24");
 
   function ingest(items) {
     db.exec('BEGIN');
@@ -131,6 +154,21 @@ export function openStore(path, encryptionKey) {
     saveCursor(account, value) {
       setValue.run(`x-cursor:${account}`, JSON.stringify(value));
     },
+    withUsageTransaction(work) {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const result = work();
+        db.exec('COMMIT');
+        return result;
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+    },
+    recordUsage: (...args) => recordUsage.run(...args),
+    finishUsage: (...args) => finishUsage.run(...args),
+    usageRows: period => usageRows.all(period, period),
+    usagePeriods: () => usagePeriods.all().map(({ month }) => month),
     replySpend: (period, provider) => replySpend.get(period, provider)?.micros ?? 0,
     reserveReplySpend: (period, provider, estimate, limit) => reserveReplySpend.run(period, provider, estimate, limit).changes === 1,
     adjustReplySpend: (period, provider, delta) => adjustReplySpend.run(delta, period, provider),

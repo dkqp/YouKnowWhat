@@ -100,7 +100,7 @@ export function createAgentDrafter({ key, model, provider = 'openai', python = d
       if (provider === 'openai') bridge = await startBridge({ key, model, python, cwd, childEnv });
       const upstream = bridge ?? { url: 'https://openrouter.ai/api', token: key };
       timer = setTimeout(() => abort.abort(), 90000);
-      if (budget) meter = await startModelMeter({ upstream, provider, budget, model, signal: abort.signal, fetcher });
+      if (budget) meter = await startModelMeter({ upstream, provider, budget, model, source: budget.context(), signal: abort.signal, fetcher });
       const gateway = meter ?? upstream;
       const sdkEnv = {
         ...childEnv, CLAUDE_CONFIG_DIR: join(cwd, '.claude'),

@@ -8,7 +8,7 @@ export function collectionSettings(env) {
   return { minutes, limit };
 }
 
-export function createCollection({ minutes, limit, store, pollX, preparePrompt, busyItems, getDraftBatch, publishDraft,
+export function createCollection({ minutes, limit, store, pollX, preparePrompt, busyItems, getDraftBatch, publishDraft, runDrafts = (_source, operation) => operation(),
   getMinutes = () => minutes, pending = (now, capacity) => store.pending(now, capacity) }) {
   let running = false;
   let last = null;
@@ -49,7 +49,7 @@ export function createCollection({ minutes, limit, store, pollX, preparePrompt, 
         busyItems.add(item.id);
         try {
           const prompt = await preparePrompt(item, manual);
-          if (prompt) batch.push({ id: item.id, prompt });
+          if (prompt) batch.push({ id: item.id, platform: item.platform, account: item.account, prompt });
           else busyItems.delete(item.id);
         } catch (error) {
           busyItems.delete(item.id);
@@ -59,15 +59,17 @@ export function createCollection({ minutes, limit, store, pollX, preparePrompt, 
         }
       }
 
-      if (batch.length) {
+      const byAccount = Object.groupBy(batch, ({ platform, account }) => `${platform}:${account}`);
+      for (const items of Object.values(byAccount)) {
         try {
-          const drafts = await draftBatch(batch.map(({ prompt }) => prompt));
-          for (const [index, item] of batch.entries()) {
+          const drafts = await runDrafts(items[0], () => draftBatch(items.map(({ prompt }) => prompt)));
+          for (const [index, item] of items.entries()) {
             if (store.saveDraft(item.id, item.prompt, drafts[index])) saved.push(item.id);
           }
         } catch (error) {
-          for (const item of batch) store.deferDraft(item.id, deferredUntil());
-          result.errors.push(report(error, '초안을 저장하지 못했습니다.'));
+          for (const item of items) store.deferDraft(item.id, deferredUntil());
+          const message = report(error, '초안을 저장하지 못했습니다.');
+          if (!result.errors.includes(message)) result.errors.push(message);
         }
       }
       result.drafts = saved.length;
